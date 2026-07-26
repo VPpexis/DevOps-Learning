@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0003 — Versioning &amp; Lifecycle Policies</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0002-permissions-bucket-policies.html">&larr; 0002: Permissions</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  Versioning &amp; Lifecycle Policies
+</nav>
+
+<main>
+<h1>Lesson 0003: Versioning &amp; Lifecycle Policies</h1>
+<p class="subtitle">Every backup strategy needs two things: protection from mistakes, and protection from runaway costs.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. Why Versioning Matters for Backup</h2>
+<p>Imagine your backup script runs every night and uploads a file called <code>db-backup.sql</code>. One night, the database is corrupted before the backup runs. Your script uploads the corrupted file, overwriting the good one. Without versioning, you'd never know — and you'd have no way to recover.</p>
+
+<p><strong>Versioning preserves every write.</strong> When enabled, S3 keeps a unique version of an object every time it's created or overwritten. Instead of destroying the old copy, S3 adds a new version and keeps the previous one intact. You can retrieve any version at any time by specifying its version ID.</p>
+
+<div class="callout">
+  <strong>Key property:</strong> Versioning is a bucket-level setting. Once enabled on a bucket, it <strong>cannot be fully disabled</strong> — you can only suspend it. Newer overwrites in a suspended bucket create a single "null" version without a version ID, but old versions are never purged by suspension alone.
+</div>
+
+<h2>2. How Versions Work</h2>
+<p>Every object in a versioned bucket carries a <strong>version ID</strong> — a unique string assigned by S3. If you upload <code>backup/data.zip</code> twice, the bucket contains:</p>
+
+<pre><code>Key: backup/data.zip → VersionId: "abc123..." (latest — the second upload)
+Key: backup/data.zip → VersionId: "xyz789..." (previous — the first upload)</code></pre>
+
+<p>When you <code>GetObject</code> without specifying a version ID, S3 returns the latest (current) version. Previous versions are invisible unless you explicitly ask for them or list all versions.</p>
+
+<h3>Delete Markers</h3>
+<p>Deleting an object in a versioned bucket does <em>not</em> actually delete data. S3 inserts a <strong>delete marker</strong> — a special version that masks all previous versions:</p>
+
+<pre><code>Key: backup/data.zip → VersionId: null     (delete marker — "this is deleted")
+Key: backup/data.zip → VersionId: "abc123..." (actual data, now hidden)
+Key: backup/data.zip → VersionId: "xyz789..." (actual data, still there)</code></pre>
+
+<p>A <code>GetObject</code> without a version ID returns a 404 if the latest version is a delete marker. But the data is still there — delete the delete marker, and the object reappears.</p>
+
+<table>
+  <thead><tr><th>Action</th><th>What happens in a versioned bucket</th></tr></thead>
+  <tbody>
+    <tr><td>PUT (new key)</td><td>Creates object with a version ID</td></tr>
+    <tr><td>PUT (existing key)</td><td>Creates a new version; old version preserved</td></tr>
+    <tr><td>DELETE (no version ID)</td><td>Adds a delete marker; data preserved</td></tr>
+    <tr><td>DELETE (with version ID)</td><td><strong>Permanently deletes that version — irreversible</strong></td></tr>
+  </tbody>
+</table>
+
+<div class="callout callout--warn">
+  <strong>Permanent delete is permanent.</strong> Deleting with a version ID is the only way to truly remove data in a versioned bucket. There is no undo. This is by design — versioning's job is to prevent accidental data loss, including accidental deletes.
+</div>
+
+<h2>3. Cost Reality Check</h2>
+<p>Versioning is not free. Every version occupies storage space and you pay for it. If you overwrite a 1 GB backup every night for a month, you're storing 30 versions = 30 GB (not 1 GB). Your S3 bill reflects total storage across all versions.</p>
+
+<p>This is where <strong>lifecycle policies</strong> come in. They let you automate the cleanup and tiering of old versions so you get the protection of versioning without unbounded cost growth.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- LIFECYCLE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>4. Lifecycle Policies</h2>
+<p>A lifecycle policy is a set of rules attached to a bucket. Each rule defines what to do with objects that match a given prefix and/or set of tags, after a certain number of days.</p>
+
+<h3>Two types of actions</h3>
+<dl>
+  <dt>Transition actions</dt>
+  <dd>Move objects to a cheaper storage class. The data stays accessible, but storage cost drops dramatically. Think: last month's backups don't need S3 Standard; they can live in Glacier.</dd>
+
+  <dt>Expiration actions</dt>
+  <dd>Permanently delete objects (or old versions) after a set time. Think: keep daily backups for 30 days, then delete them; keep monthly backups for 1 year.</dd>
+</dl>
+
+<h3>Current vs. noncurrent versions</h3>
+<table>
+  <thead><tr><th>Target</th><th>What it means</th><th>Example rule</th></tr></thead>
+  <tbody>
+    <tr><td>Current version transitions</td><td>The latest (active) version of an object</td><td>Move to Standard-IA after 30 days</td></tr>
+    <tr><td>Noncurrent version transitions</td><td>All previous (overwritten) versions</td><td>Move to Glacier Deep Archive after 7 days</td></tr>
+    <tr><td>Noncurrent version expiration</td><td>Permanently delete old versions after N days</td><td>Delete noncurrent versions after 90 days</td></tr>
+    <tr><td>Expired delete marker removal</td><td>Remove delete markers if no real versions remain</td><td>Clean up orphaned markers</td></tr>
+    <tr><td>Incomplete multipart upload cleanup</td><td>Delete parts from abandoned multipart uploads</td><td>Abort after 7 days</td></tr>
+  </tbody>
+</table>
+
+<h3>Typical backup lifecycle (real-world pattern)</h3>
+
+<pre><code>Day 0:     backup/db-2026-07-25.sql → S3 Standard (current version)
+Day 1-7:   stored as current version
+Day 7:     backup/db-2026-07-25.sql overwritten → becomes noncurrent version
+Day 30:    transition noncurrent to Standard-IA
+Day 90:    transition noncurrent to Glacier Deep Archive
+Day 365:   expire (delete) noncurrent version
+</code></pre>
+
+<p>This pattern keeps recent backups instantly accessible, archives older ones cheaply, and eventually deletes them. You get versioning protection with managed costs.</p>
+
+<h3>Minimum storage durations by class</h3>
+<table>
+  <thead><tr><th>Transition to</th><th>Minimum days in previous class</th></tr></thead>
+  <tbody>
+    <tr><td>S3 Standard-IA / One Zone-IA</td><td>30 days</td></tr>
+    <tr><td>S3 Glacier Instant Retrieval</td><td>90 days (from Standard-IA or Standard)</td></tr>
+    <tr><td>S3 Glacier Flexible Retrieval</td><td>90 days</td></tr>
+    <tr><td>S3 Glacier Deep Archive</td><td>180 days</td></tr>
+  </tbody>
+</table>
+
+<p>If you transition an object too early, AWS charges you the full minimum-storage period for the class you're leaving. Lifecycle rules should respect these minimums.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>5. Lab: Versioning, Versions, and Lifecycle</h2>
+<p>Use the same bucket from previous lessons (or create a new one). This lab builds directly toward your backup project.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Enable versioning on your bucket</h3>
+    <pre><code>aws s3api put-bucket-versioning \
+  --bucket learn-devops-YOURNAME-0001 \
+  --versioning-configuration Status=Enabled
+
+aws s3api get-bucket-versioning --bucket learn-devops-YOURNAME-0001</code></pre>
+    <p>The second command confirms it — you should see <code>"Status": "Enabled"</code>. You cannot undo this. If you ever want to stop versioning, you can only switch to <code>Suspended</code>.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create version 1 of a test file</h3>
+    <pre><code>@'
+Version 1: initial backup
+Created: July 25, 2026
+'@ | Out-File -Encoding UTF8 backup-v1.txt
+
+aws s3 cp backup-v1.txt s3://learn-devops-YOURNAME-0001/backup/note.txt</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create version 2 (overwrite the same key)</h3>
+    <pre><code>@'
+Version 2: updated backup with new schema
+Created: July 26, 2026
+Schema version: v2.0
+'@ | Out-File -Encoding UTF8 backup-v2.txt
+
+aws s3 cp backup-v2.txt s3://learn-devops-YOURNAME-0001/backup/note.txt</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>List all versions — see both</h3>
+    <pre><code>aws s3api list-object-versions \
+  --bucket learn-devops-YOURNAME-0001 \
+  --prefix backup/note.txt</code></pre>
+    <p>You should see <strong>two versions</strong> with different <code>VersionId</code> values. The one with <code>"IsLatest": true</code> is the current version (v2). The other is v1 — still stored, still retrievable, still billable.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Retrieve a specific old version</h3>
+    <pre><code>aws s3api get-object \
+  --bucket learn-devops-YOURNAME-0001 \
+  --key backup/note.txt \
+  --version-id "PASTE_V1_VERSION_ID_HERE" \
+  restored-v1.txt
+
+Get-Content restored-v1.txt</code></pre>
+    <p>Replace <code>PASTE_V1_VERSION_ID_HERE</code> with the version ID from step 4. You just time-traveled — this is the core superpower of versioning for backup.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Delete the object (creates a delete marker)</h3>
+    <pre><code>aws s3 rm s3://learn-devops-YOURNAME-0001/backup/note.txt
+
+aws s3api list-object-versions \
+  --bucket learn-devops-YOURNAME-0001 \
+  --prefix backup/note.txt</code></pre>
+    <p>You'll see <strong>three entries</strong> now: the delete marker (with <code>"IsLatest": true</code>), plus versions v2 and v1. The data is not gone. A simple <code>aws s3 ls s3://learn-devops-YOURNAME-0001/backup/</code> will show nothing — the delete marker hides everything.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Restore the object by removing the delete marker</h3>
+    <pre><code>aws s3api delete-object \
+  --bucket learn-devops-YOURNAME-0001 \
+  --key backup/note.txt \
+  --version-id "PASTE_DELETE_MARKER_VERSION_ID_HERE"</code></pre>
+    <p>Now the latest version is v2 again. Run <code>aws s3 ls</code> — the object is back. This is how you recover from accidental deletes in a versioned bucket.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Permanently delete a specific version</h3>
+    <pre><code>aws s3api delete-object \
+  --bucket learn-devops-YOURNAME-0001 \
+  --key backup/note.txt \
+  --version-id "PASTE_V1_VERSION_ID_HERE"</code></pre>
+    <p>v1 is now gone forever. Only v2 remains. Use this with caution.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create and apply a lifecycle policy</h3>
+    <pre><code>@'
+{
+  "Rules": [
+    {
+      "Id": "MoveOldBackupsToCheapStorage",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "backup/" },
+      "NoncurrentVersionTransitions": [
+        {
+          "NoncurrentDays": 30,
+          "StorageClass": "STANDARD_IA"
+        },
+        {
+          "NoncurrentDays": 90,
+          "StorageClass": "GLACIER_DEEP_ARCHIVE"
+        }
+      ],
+      "NoncurrentVersionExpiration": {
+        "NoncurrentDays": 365
+      }
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 lifecycle-policy.json
+
+aws s3api put-bucket-lifecycle-configuration \
+  --bucket learn-devops-YOURNAME-0001 \
+  --lifecycle-configuration file://lifecycle-policy.json</code></pre>
+    <p>This rule targets everything under the <code>backup/</code> prefix. Noncurrent versions move to Standard-IA after 30 days, to Glacier Deep Archive after 90 days, and get permanently deleted after 365 days. Current versions are untouched — they stay in S3 Standard.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify the lifecycle configuration</h3>
+    <pre><code>aws s3api get-bucket-lifecycle-configuration --bucket learn-devops-YOURNAME-0001</code></pre>
+    <p>You should see your rule echoed back. Lifecycle rules are evaluated once per day — changes aren't instantaneous.</p>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> Steps 1-8 are exactly the versioning workflow for your backup project. Step 9 is the cost-control mechanism — without it, your backup bucket grows forever. Together they give you protection (versioning) + affordability (lifecycle).
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>6. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>7. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Versioning.html">S3 User Guide — Using versioning in S3 buckets</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html">S3 User Guide — Managing your storage lifecycle</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html">S3 User Guide — Lifecycle transition considerations</a> (minimum storage durations, billing implications)</li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0002-permissions-bucket-policies.html">0002: Permissions &amp; Bucket Policies</a></p>
+  <p><strong>Next:</strong> <em>0004 — Encryption (SSE-S3, SSE-KMS, enforcing encryption with bucket policies)</em></p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "An IAM policy allows s3:GetObject. A bucket policy explicitly denies the same principal. What happens?",
+    opts: ["Allow (IAM overrides bucket policy)", "Deny (explicit deny always wins)", "It's a tie — S3 returns 500", "The request depends on Block Public Access settings"],
+    correct: 1,
+    explain: "An explicit Deny in any policy — IAM or bucket — always overrides any Allow. This is the fundamental rule of AWS policy evaluation (from Lesson 0002)."
+  },
+  {
+    q: "What's the purpose of BlockPublicPolicy in Block Public Access?",
+    opts: ["Hides the bucket name in the AWS Console", "Prevents any bucket policy that grants public access from taking effect", "Deletes existing public policies automatically", "Redirects public requests to a captcha"],
+    correct: 1,
+    explain: "BlockPublicPolicy prevents any bucket policy that grants public access from being evaluated. You must disable it to host a public static website."
+  },
+  {
+    q: "Which condition key enforces that all uploads use HTTPS?",
+    opts: ["s3:x-amz-server-side-encryption", "aws:SecureTransport", "s3:signatureversion", "s3:RequestObjectTagKeys"],
+    correct: 1,
+    explain: "aws:SecureTransport checks whether the request arrived via HTTPS. Use it in a Deny statement for insecure uploads."
+  },
+  {
+    q: "What two Action values are needed for a bucket listing page to work?",
+    opts: ["GetObject and PutObject", "ListBucket and GetObject", "ListObject and GetBucket", "DescribeBucket and GetObject"],
+    correct: 1,
+    explain: "ListBucket operates on the bucket ARN (bucket itself), GetObject operates on the object ARN (bucket/*). You need both in separate policy statements."
+  },
+  {
+    q: "A new bucket has all four Block Public Access settings enabled. You add a bucket policy allowing public reads. Result?",
+    opts: ["Public read access works immediately", "The policy is accepted but BPA blocks it — 403s continue", "S3 rejects the policy with a validation error", "The bucket enters a locked-down read-only mode"],
+    correct: 1,
+    explain: "BlockPublicPolicy is true, so even though the policy is syntactically valid and applied, BPA prevents it from taking effect for public access."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "You enable versioning on a bucket. Later you decide you don't want it. What can you do?",
+    opts: ["Disable versioning — it's a toggle", "Suspend versioning — you can never fully disable it", "Delete the bucket and recreate it without versioning", "Contact AWS Support to disable it"],
+    correct: 1,
+    explain: "Once versioning is enabled, it can only be suspended — never fully disabled. Suspension stops creating new versions but preserves all existing ones."
+  },
+  {
+    q: "In a versioned bucket, you run `aws s3 rm s3://bucket/file.txt`. What actually happens?",
+    opts: ["The object and all its versions are permanently deleted", "Only the latest version is permanently deleted", "A delete marker is added — all versions are preserved", "S3 returns an error — you must specify a version ID to delete"],
+    correct: 2,
+    explain: "A simple delete (without a version ID) adds a delete marker. All previous versions remain intact and can be restored by removing the delete marker."
+  },
+  {
+    q: "What's the minimum number of days an object must stay in S3 Standard before it can transition to Standard-IA via lifecycle?",
+    opts: ["0 days — you can transition immediately", "7 days", "30 days", "90 days"],
+    correct: 2,
+    explain: "S3 enforces a 30-day minimum in Standard before transitioning to Standard-IA or One Zone-IA. If you configure fewer days, AWS charges you for the full 30 days anyway."
+  },
+  {
+    q: "What type of lifecycle action permanently removes old overwritten versions of objects?",
+    opts: ["CurrentVersionExpiration", "NoncurrentVersionExpiration", "AbortIncompleteMultipartUpload", "ExpiredObjectDeleteMarker"],
+    correct: 1,
+    explain: "NoncurrentVersionExpiration permanently deletes noncurrent (overwritten) versions after the specified number of days. Current versions are unaffected."
+  },
+  {
+    q: "You overwrite backup/db.sql 30 times in a versioned bucket with no lifecycle policy. After a month, how much storage are you billed for (assuming 1 GB per upload)?",
+    opts: ["1 GB (only the current version)", "30 GB (all versions)", "15 GB (S3 compresses older versions)", "2 GB (current + one previous version kept)"],
+    correct: 1,
+    explain: "You pay for every version stored. 30 overwrites = 30 versions = 30 GB of storage. This is why lifecycle policies are essential — they clean up old versions automatically."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

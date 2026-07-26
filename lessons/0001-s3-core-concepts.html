@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0001 — S3 Core Concepts Refresher</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot;
+  S3 Core Concepts Refresher
+</nav>
+
+<main>
+<h1>Lesson 0001: S3 Core Concepts Refresher</h1>
+<p class="subtitle">Buckets, objects, storage classes. Recall first, then build.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ (pre-test) -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+<p>Before reading further, test what you remember. No penalty for wrong answers — the struggle itself builds storage strength.</p>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE: BUCKETS -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. Buckets</h2>
+<p>A bucket is a <strong>container for objects</strong>. Two rules govern every bucket:</p>
+<ol>
+  <li><strong>Globally unique name</strong> — no two AWS accounts can ever share the same bucket name. If you try to create <code>my-photos</code> and someone else already owns it, you get an error.</li>
+  <li><strong>Region-scoped</strong> — each bucket lives in exactly one AWS Region. Data is not replicated across regions unless you configure <a href="../reference/s3-glossary.html">replication</a>.</li>
+</ol>
+
+<div class="callout callout--tip">
+  <strong>Naming matters.</strong> Bucket names must be DNS-compliant: 3–63 characters, lowercase letters/numbers/hyphens, no underscores, no uppercase. Names cannot start with <code>xn--</code> or <code>sthree-</code>, and cannot be formatted as an IP address. You'll hit this in real life — especially if you're used to snake_case.
+</div>
+
+<p>Bucket names are part of the object URL: <code>https://<em>bucket</em>.s3.<em>region</em>.amazonaws.com/<em>key</em></code>. Choose names that are meaningful, not random — you'll be typing them a lot.</p>
+
+<h2>2. Objects &amp; Keys</h2>
+<p>An object is the thing you actually care about — your file. Each object has:</p>
+<ul>
+  <li><strong>Data</strong> — the raw bytes (up to 5 TB per object)</li>
+  <li><strong>Key</strong> — the unique name within the bucket. <code>cat.jpg</code>, <code>backups/2025/jan.tar.gz</code></li>
+  <li><strong>Metadata</strong> — key-value pairs (system-defined like <code>Content-Type</code>, or user-defined like <code>x-amz-meta-project: alpha</code>)</li>
+  <li><strong>Version ID</strong> — if versioning is enabled, every write generates a new version ID</li>
+</ul>
+
+<div class="callout">
+  <strong>No folders, just prefixes.</strong> S3 has a flat key space. The <code>/</code> in <code>backups/2025/jan.tar.gz</code> is just part of the key name. The Console <em>renders</em> these as folders, but there's no real directory structure. This matters when you write lifecycles, policies, or CLI scripts that filter by <a href="../reference/s3-glossary.html">prefix</a>.
+</div>
+
+<h2>3. Storage Classes</h2>
+<p>Not all data is accessed equally. S3 gives you tiers — each object can pick its own. Pick the cheapest class that meets your access pattern.</p>
+
+<table>
+  <thead>
+    <tr><th>Class</th><th>Use when</th><th>Retrieval</th><th>Min duration</th><th>Min billable size</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>S3 Standard</strong></td><td>Frequently accessed</td><td>Instant</td><td>None</td><td>None</td></tr>
+    <tr><td><strong>Intelligent-Tiering</strong></td><td>Unknown / changing patterns</td><td>Instant</td><td>None</td><td>None</td></tr>
+    <tr><td><strong>Standard-IA</strong></td><td>Infrequent, rapid access</td><td>Instant</td><td>30 days</td><td>128 KB</td></tr>
+    <tr><td><strong>One Zone-IA</strong></td><td>Re-creatable, infrequent</td><td>Instant</td><td>30 days</td><td>128 KB</td></tr>
+    <tr><td><strong>Glacier Instant Retrieval</strong></td><td>Rare, instant access</td><td>Milliseconds</td><td>90 days</td><td>128 KB</td></tr>
+    <tr><td><strong>Glacier Flexible Retrieval</strong></td><td>Archive, occasional</td><td>Min&ndash;hours</td><td>90 days</td><td>None</td></tr>
+    <tr><td><strong>Glacier Deep Archive</strong></td><td>Compliance, retention</td><td>12&ndash;48 hours</td><td>180 days</td><td>None</td></tr>
+  </tbody>
+</table>
+
+<p><strong>Durability is the same across all classes:</strong> 99.999999999% (11 nines). The difference is <em>availability</em>, retrieval cost, and storage cost.</p>
+
+<div class="callout callout--warn">
+  <strong>Watch the minimums.</strong> If you delete a Standard-IA object after 10 days, you're billed for 30 anyway. If you store a 50 KB object in Standard-IA, you're billed for 128 KB. These catch people off-guard.
+</div>
+
+<h2>4. Durability vs. Availability</h2>
+<p>This distinction shows up on every cert exam and in every real-world design conversation:</p>
+<ul>
+  <li><strong>Durability</strong>: Will my data survive? S3 copies data across at least 3 Availability Zones (except One Zone-IA). 11 nines durable.</li>
+  <li><strong>Availability</strong>: Can I reach my data right now? S3 Standard gives 99.99% — about 52 minutes of downtime per year.</li>
+</ul>
+<p>Data can be <em>durable</em> but temporarily <em>unavailable</em>. The Glacier Deep Archive has the same durability as S3 Standard, but your data takes up to 48 hours to retrieve.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>5. Lab: Your First Bucket</h2>
+<p>Open your terminal (PowerShell, WSL, or cmd — all work). You'll need the <a href="https://aws.amazon.com/cli/">AWS CLI</a> installed and configured with credentials that have <code>s3:CreateBucket</code>, <code>s3:PutObject</code>, and <code>s3:GetObject</code> permissions.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create a bucket</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-YOURNAME-0001 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1</code></pre>
+    <p>Replace <code>YOURNAME</code> with something unique to you. The bucket name must be globally unique. Pick a region close to you — if you're in the Philippines, <code>ap-southeast-1</code> (Singapore) is a good choice.</p>
+    <p class="muted">Note: if your region is <code>us-east-1</code>, omit the <code>--create-bucket-configuration</code> flag.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify the bucket exists</h3>
+    <pre><code>aws s3 ls | Select-String "learn-devops"</code></pre>
+    <p>Or list all buckets if you prefer:
+    <code>aws s3 ls</code></p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create a test file and upload it</h3>
+    <pre><code>"Hello from S3 refresher lab" | Out-File -Encoding UTF8 test-object.txt
+aws s3 cp test-object.txt s3://learn-devops-YOURNAME-0001/</code></pre>
+    <p>The <code>s3 cp</code> command mirrors <code>cp</code> — copy from local to S3, S3 to local, or even S3 to S3.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload with a specific storage class</h3>
+    <pre><code>"This data is rarely accessed" | Out-File -Encoding UTF8 archive-data.txt
+aws s3 cp archive-data.txt s3://learn-devops-YOURNAME-0001/ \
+  --storage-class STANDARD_IA</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Inspect the object's metadata</h3>
+    <pre><code>aws s3api head-object \
+  --bucket learn-devops-YOURNAME-0001 \
+  --key test-object.txt</code></pre>
+    <p>Look at <code>ContentLength</code>, <code>LastModified</code>, <code>ETag</code> (the MD5 hash), and <code>StorageClass</code>. Notice <code>archive-data.txt</code> will show <code>STANDARD_IA</code>.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Download the object back</h3>
+    <pre><code>aws s3 cp s3://learn-devops-YOURNAME-0001/test-object.txt downloaded.txt
+Get-Content downloaded.txt</code></pre>
+    <p>Should print "Hello from S3 refresher lab".</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Clean up (optional — or keep for next lesson)</h3>
+    <pre><code>aws s3 rm s3://learn-devops-YOURNAME-0001/ --recursive
+aws s3api delete-bucket --bucket learn-devops-YOURNAME-0001</code></pre>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>CLI ergonomics:</strong> <code>aws s3</code> (high-level commands: <code>ls</code>, <code>cp</code>, <code>mv</code>, <code>rm</code>, <code>sync</code>) vs. <code>aws s3api</code> (low-level, every API operation exposed). Use <code>s3</code> for day-to-day, <code>s3api</code> when you need a parameter not available in the high-level commands.
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- POST-LAB QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>6. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RECOMMENDED READING -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>7. Primary Source</h2>
+<p>Read the official overview before the next lesson:</p>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/Welcome.html">Amazon S3 User Guide — What is S3?</a> (sections: Buckets overview, Objects overview, Storage classes)</li>
+</ul>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- FOOTER -->
+<!-- ═══════════════════════════════════════════ -->
+<div class="lesson-footer">
+  <p><strong>Next lesson:</strong> <em>0002 — Permissions &amp; Bucket Policies</em> (coming soon)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../RESOURCES.md">All Resources</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong> Send a followup in the agent — it's the fastest path to clarity.</p>
+</div>
+
+</main>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ LOGIC -->
+<!-- ═══════════════════════════════════════════ -->
+<script>
+// ── Pretest questions ──
+const pretestQuestions = [
+  {
+    q: "What is the durability of S3 Standard?",
+    opts: ["99.9%", "99.99%", "99.999999999%", "99.9999999%"],
+    correct: 2,
+    explain: "11 nines (99.999999999%). All S3 storage classes share this durability. Only One Zone-IA differs — it's stored in a single AZ, so data is lost if that AZ fails."
+  },
+  {
+    q: "Which storage class has the longest minimum storage duration?",
+    opts: ["Standard-IA", "Glacier Flexible Retrieval", "Glacier Deep Archive", "One Zone-IA"],
+    correct: 2,
+    explain: "Glacier Deep Archive: 180-day minimum. Delete an object earlier and you still pay for the full 180 days."
+  },
+  {
+    q: "A bucket name must be unique within:",
+    opts: ["Your AWS account", "Your AWS Region", "Your chosen Availability Zone", "All AWS accounts globally"],
+    correct: 3,
+    explain: "Bucket names are a global namespace. No two accounts in any region can share the same name."
+  },
+  {
+    q: "What's the maximum size of a single S3 object?",
+    opts: ["5 GB", "50 GB", "500 GB", "5 TB"],
+    correct: 3,
+    explain: "5 TB. Objects larger than 5 GB must use multipart upload."
+  },
+  {
+    q: "Which storage class is best for unpredictable access patterns with instant retrieval?",
+    opts: ["S3 Standard", "S3 Standard-IA", "S3 Intelligent-Tiering", "S3 One Zone-IA"],
+    correct: 2,
+    explain: "Intelligent-Tiering automatically moves objects between frequent and infrequent tiers based on access patterns. No retrieval charges, small per-object monitoring fee."
+  }
+];
+
+// ── Post-test questions ──
+const posttestQuestions = [
+  {
+    q: "You delete a Standard-IA object after 12 days. How many days are you billed for?",
+    opts: ["12 days", "18 days", "30 days", "42 days"],
+    correct: 2,
+    explain: "30 days — the minimum storage duration for Standard-IA. You pay for whatever is larger: actual storage days or 30."
+  },
+  {
+    q: "What command inspects object metadata (StorageClass, ETag, etc.)?",
+    opts: ["aws s3 ls", "aws s3api get-object", "aws s3api head-object", "aws s3 stat"],
+    correct: 2,
+    explain: "head-object returns metadata without downloading the object body. get-object downloads the data. There is no s3 stat command."
+  },
+  {
+    q: "S3's flat key space means:",
+    opts: ["S3 uses a real filesystem internally", "The / in keys is just part of the name", "Folders exist but are hidden", "Keys cannot contain slashes"],
+    correct: 1,
+    explain: "S3 has no real directory structure. The / is simply part of the key name. The Console renders these as folders for usability."
+  },
+  {
+    q: "Which CLI namespace gives you access to every S3 API operation?",
+    opts: ["aws s3", "aws s3api", "aws s3control", "aws s3-advanced"],
+    correct: 1,
+    explain: "aws s3api exposes the low-level API. aws s3 is the high-level convenience layer. aws s3control is for S3 Batch Operations and access points."
+  },
+  {
+    q: "Data in Glacier Deep Archive has the same durability as S3 Standard.",
+    opts: ["True", "False"],
+    correct: 0,
+    explain: "True. All S3 storage classes (except One Zone-IA) share the 11-nines durability. Availability and retrieval times are what differ."
+  }
+];
+
+// ── Quiz controller ──
+function buildQuiz(prefix, questions, currentIndex) {
+  if (currentIndex >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+
+  const item = questions[currentIndex];
+
+  // Store current index
+  document.getElementById(prefix + 'q').dataset.index = currentIndex;
+
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (currentIndex + 1) + ' of ' + questions.length;
+
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\', ' + i + ', ' + item.correct + ', \'' + item.explain.replace(/'/g, "\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const options = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < options.length; i++) {
+    options[i].style.pointerEvents = 'none';
+    if (i === correct) options[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) options[i].classList.add('quiz__option--incorrect');
+  }
+
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  if (chosen === correct) {
+    fb.classList.add('quiz__feedback--correct');
+    fb.textContent = '✓ Correct. ' + explanation;
+  } else {
+    fb.classList.add('quiz__feedback--incorrect');
+    fb.textContent = '✗ Incorrect. ' + explanation;
+  }
+}
+
+let pretestIndex = 0;
+let posttestIndex = 0;
+
+function nextPretestQuestion() {
+  pretestIndex++;
+  buildQuiz('pretest-', pretestQuestions, pretestIndex);
+}
+
+function nextPosttestQuestion() {
+  posttestIndex++;
+  buildQuiz('posttest-', posttestQuestions, posttestIndex);
+}
+
+// Init
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

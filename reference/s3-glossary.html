@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>S3 Glossary — AWS S3 Terminology Reference</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<nav class="breadcrumb"><a href="../lessons/0001-s3-core-concepts.html">&larr; Back to course</a></nav>
+<main>
+<h1>AWS S3 Glossary</h1>
+<p class="subtitle">Canonical terminology reference. Use this across all lessons.</p>
+
+<dl>
+  <dt>Bucket</dt>
+  <dd>A container for objects stored in S3. Bucket names are <strong>globally unique</strong> across all AWS accounts. Each bucket is created in a specific AWS Region. Analogous to a top-level directory or a drive.</dd>
+
+  <dt>Object</dt>
+  <dd>The fundamental entity stored in S3. Consists of object data (the file content) and metadata. Objects are identified by a <strong>key</strong> within a bucket. Individual objects can be up to 5 TB.</dd>
+
+  <dt>Key</dt>
+  <dd>The unique identifier for an object within a bucket. Example: <code>photos/2024/vacation.jpg</code>. The key is the full path — S3 has no concept of folders (the <code>/</code> is just part of the key name).</dd>
+
+  <dt>Prefix</dt>
+  <dd>The portion of a key before a delimiter (usually <code>/</code>). Used to group objects logically. Example: in <code>logs/2024/01/app.log</code>, the prefixes are <code>logs/</code>, <code>logs/2024/</code>, and <code>logs/2024/01/</code>.</dd>
+
+  <dt>Storage Class</dt>
+  <dd>A tier that determines the cost, durability, availability, and retrieval characteristics of stored objects. Each object can have its own storage class, independent of the bucket.</dd>
+
+  <dt>S3 Standard</dt>
+  <dd>The default storage class. High durability (99.999999999%, aka "11 nines"), high availability (99.99%). Designed for frequently accessed data. Most expensive per GB stored.</dd>
+
+  <dt>S3 Intelligent-Tiering</dt>
+  <dd>Automatically moves objects between two access tiers (frequent and infrequent) based on access patterns. No retrieval charges, no operational overhead. Small monthly monitoring fee per object. Ideal for unpredictable access patterns.</dd>
+
+  <dt>S3 Standard-IA</dt>
+  <dd>Lower storage cost than Standard, but with a per-GB retrieval charge. For data accessed less frequently but needs rapid access when needed. Minimum 30-day storage duration. Minimum 128 KB object size chargeable.</dd>
+
+  <dt>S3 One Zone-IA</dt>
+  <dd>Like Standard-IA but stored in a single Availability Zone. ~20% cheaper than Standard-IA. Data is lost if that AZ fails. For re-creatable, non-critical data (thumbnails, transcoded media).</dd>
+
+  <dt>S3 Glacier Instant Retrieval</dt>
+  <dd>Low-cost archive storage with millisecond retrieval. For rarely accessed data that still needs instant access. Minimum 90-day storage duration.</dd>
+
+  <dt>S3 Glacier Flexible Retrieval</dt>
+  <dd>Low-cost archive with retrieval times of minutes to hours (Expedited: 1–5 min, Standard: 3–5 hours, Bulk: 5–12 hours). Minimum 90-day storage duration.</dd>
+
+  <dt>S3 Glacier Deep Archive</dt>
+  <dd>Lowest-cost storage class. Retrieval time of 12–48 hours. Designed for compliance archives and long-term retention. Minimum 180-day storage duration.</dd>
+
+  <dt>Durability</dt>
+  <dd>The probability that an object will not be lost over a given period. S3 Standard offers 99.999999999% durability (11 nines) — if you store 10,000,000 objects, you'd expect to lose one every 10,000 years on average.</dd>
+
+  <dt>Availability</dt>
+  <dd>The percentage of time the service is accessible. S3 Standard offers 99.99% availability. Distinct from durability — a service can be unavailable temporarily but never lose your data.</dd>
+
+  <dt>Versioning</dt>
+  <dd>A bucket-level setting that preserves every version of every object. When enabled, overwrites and deletes create new versions instead of destroying the original. You are billed for all versions stored.</dd>
+
+  <dt>Bucket Policy</dt>
+  <dd>A resource-based IAM policy attached to a bucket that controls access. Written in JSON. Grants cross-account access, makes objects public, or enforces encryption. Evaluated alongside IAM user policies.</dd>
+
+  <dt>ACL (Access Control List)</dt>
+  <dd>Legacy access control mechanism (pre-dates IAM policies). AWS recommends disabling ACLs and using bucket policies instead unless you have a specific need.</dd>
+
+  <dt>Block Public Access</dt>
+  <dd>A bucket-level and account-level setting that overrides any policy or ACL that would grant public access. Enabled by default on all new buckets. Four independent settings (block new public ACLs, block any public ACLs, block new public policies, block public and cross-account access if public policy exists).</dd>
+
+  <dt>Encryption at Rest</dt>
+  <dd>Encrypting object data while stored on disk. Options: SSE-S3 (AWS-managed keys), SSE-KMS (KMS-managed keys), SSE-C (customer-provided keys), DSSE-KMS (dual-layer KMS encryption).</dd>
+
+  <dt>Encryption in Transit</dt>
+  <dd>Encrypting data while it travels between client and S3. S3 supports HTTPS (TLS) for all API endpoints. S3 also supports mandatory HTTPS via bucket policies.</dd>
+
+  <dt>Lifecycle Policy</dt>
+  <dd>An XML configuration on a bucket that automates transitioning objects to cheaper storage classes or expiring (deleting) them. Rules match objects by prefix and/or tags. Essential for cost management.</dd>
+
+  <dt>Replication</dt>
+  <dd>Automatic, asynchronous copying of objects across buckets — same region (SRR) or different regions (CRR). Requires versioning enabled on both source and destination buckets.</dd>
+
+  <dt>S3 Event Notification</dt>
+  <dd>Sends a notification when certain events occur in a bucket (object created, deleted, restored, etc.). Targets: SNS topic, SQS queue, or Lambda function.</dd>
+
+  <dt>Multipart Upload</dt>
+  <dd>A mechanism for uploading large objects (recommended for anything over 100 MB) by splitting the object into parts and uploading them in parallel. Required for objects over 5 GB.</dd>
+
+  <dt>Pre-signed URL</dt>
+  <dd>A time-limited URL that grants temporary access to an S3 object without requiring the recipient to have AWS credentials. Generated by someone with valid credentials. Common for sharing private objects.</dd>
+
+  <dt>S3 Select</dt>
+  <dd>Retrieve only a subset of data from an object using SQL-like expressions. Works with CSV, JSON, and Parquet. Reduces data transfer and compute costs when you need only specific rows/columns.</dd>
+
+  <dt>Cross-Origin Resource Sharing (CORS)</dt>
+  <dd>A bucket configuration that allows web applications in one domain to access objects in a different domain. Required for static websites that make JavaScript calls to S3.</dd>
+</dl>
+</main>
+</body>
+</html>

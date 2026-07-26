@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0002 — Permissions &amp; Bucket Policies</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0001-s3-core-concepts.html">&larr; 0001: Core Concepts</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  Permissions &amp; Bucket Policies
+</nav>
+
+<main>
+<h1>Lesson 0002: Permissions &amp; Bucket Policies</h1>
+<p class="subtitle">Who can access your bucket? The answer is a union of two policy worlds.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. The Two-Layer Access Model</h2>
+<p>S3 access is governed by two independent systems. Both must permit the request, or access is denied. Think of them as two gates in series:</p>
+
+<pre><code>Request arrives
+    │
+    ▼
+┌─────────────────────┐
+│  IAM Policy           ← Identity-based (who you are)
+│  (User, Group, Role)  │
+└─────────┬─────────────┘
+          │  ✓ (explicit allow AND no explicit deny)
+          ▼
+┌─────────────────────┐
+│  Bucket Policy        ← Resource-based (on the bucket itself)
+│  OR ACL (legacy)      │
+└─────────┬─────────────┘
+          │  ✓ (explicit allow AND no explicit deny)
+          ▼
+     Access granted</code></pre>
+
+<table>
+  <thead><tr><th></th><th>IAM Policy</th><th>Bucket Policy</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Attached to</strong></td><td>IAM principal (user, group, role)</td><td>S3 bucket</td></tr>
+    <tr><td><strong>Scope</strong></td><td>Per-identity — controls what <em>that user</em> can do</td><td>Per-bucket — controls who can access <em>this bucket</em></td></tr>
+    <tr><td><strong>Use case</strong></td><td>Grant your developers S3 access</td><td>Make a bucket public; grant cross-account access</td></tr>
+    <tr><td><strong>Has a Principal?</strong></td><td>No — implied by who the policy is attached to</td><td>Yes — must specify <code>"Principal"</code></td></tr>
+    <tr><td><strong>Max size</strong></td><td>20 KB (managed policies), 10 KB (inline)</td><td>20 KB</td></tr>
+  </tbody>
+</table>
+
+<div class="callout">
+  <strong>The golden rule:</strong> access is denied by default. You need an <em>explicit Allow</em> in at least one policy AND no explicit Deny anywhere. A single Deny in either layer trumps everything.
+</div>
+
+<h2>2. Bucket Policy Anatomy</h2>
+<p>A bucket policy is a JSON document. Here are the essential elements:</p>
+
+<pre><code>{
+  "Version": "2012-10-17",          ← Required. Always this date.
+  "Id": "MyPolicy",                 ← Optional label
+  "Statement": [                    ← Array of policy statements
+    {
+      "Sid": "AllowPublicRead",     ← Optional statement ID
+      "Effect": "Allow",            ← Allow or Deny
+      "Principal": "*",             ← Who this applies to
+      "Action": "s3:GetObject",     ← What operation
+      "Resource": "arn:aws:s3:::bucket-name/*"   ← Which objects
+    }
+  ]
+}</code></pre>
+
+<p>Each field in detail:</p>
+
+<dl>
+  <dt>Effect</dt>
+  <dd><code>"Allow"</code> or <code>"Deny"</code>. Deny always wins if there's a conflict.</dd>
+
+  <dt>Principal</dt>
+  <dd>Who gets the permission. Can be <code>"*"</code> (everyone), an AWS account ARN, an IAM role ARN, or a canonical user ID. <strong>This is what separates bucket policies from IAM policies.</strong></dd>
+
+  <dt>Action</dt>
+  <dd>The S3 API operation. Common ones: <code>s3:GetObject</code>, <code>s3:PutObject</code>, <code>s3:DeleteObject</code>, <code>s3:ListBucket</code>. You can use wildcards: <code>s3:Get*</code> or <code>s3:*</code>.</dd>
+
+  <dt>Resource</dt>
+  <dd>The ARN of the bucket and/or objects. Two forms:
+    <ul>
+      <li><code>arn:aws:s3:::bucket-name</code> — the bucket itself (for <code>ListBucket</code>, <code>GetBucketLocation</code>)</li>
+      <li><code>arn:aws:s3:::bucket-name/*</code> — objects inside (for <code>GetObject</code>, <code>PutObject</code>)</li>
+    </ul>
+    <strong>Critical detail:</strong> <code>ListBucket</code> is a bucket-level action, <code>GetObject</code> is object-level. You need both in separate statements to make a public listing work.
+  </dd>
+
+  <dt>Condition (optional)</dt>
+  <dd>Constrain when the policy applies — e.g., require HTTPS (<code>aws:SecureTransport</code>), restrict by IP (<code>aws:SourceIp</code>), or require a specific ACL.</dd>
+</dl>
+
+<h2>3. Block Public Access (BPA)</h2>
+<p>Even if you write a bucket policy that grants <code>"Principal": "*"</code>, access can still be blocked. Enter BPA — four override settings at the bucket level (and account level):</p>
+
+<ol>
+  <li><strong>BlockPublicAcls</strong> — ignore any public ACLs on objects</li>
+  <li><strong>IgnorePublicAcls</strong> — ignore any public ACLs on the bucket</li>
+  <li><strong>BlockPublicPolicy</strong> — reject any bucket policy that grants public access</li>
+  <li><strong>RestrictPublicBuckets</strong> — limit public access to only your own AWS account (blocks cross-account public access even if a policy allows it)</li>
+</ol>
+
+<div class="callout callout--warn">
+  <strong>All new buckets have all four BPA settings ON by default.</strong> If you followed the lab in lesson 0001 and tried to access your object in a browser, you got a 403 — even though no policy explicitly denies. BPA is the reason.
+</div>
+
+<p>To host a public static website, you must turn off BPA settings that block public bucket policies. There's no way around it — and that's intentional. AWS wants you to be very deliberate about making things public.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>4. Lab: Make It Public, Lock It Down</h2>
+<p>You'll use the bucket from lesson 0001 (or create a new one). We'll explore three scenarios — each directly relevant to your mission.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Upload a test file for the web</h3>
+    <pre><code>"Hello from S3 static site!" | Out-File -Encoding UTF8 index.html
+aws s3 cp index.html s3://learn-devops-YOURNAME-0001/ --content-type "text/html"</code></pre>
+    <p>The <code>--content-type</code> flag is essential — browsers won't render HTML without it.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Try accessing it via browser (expect failure)</h3>
+    <pre><code>curl https://learn-devops-YOURNAME-0001.s3.ap-southeast-1.amazonaws.com/index.html</code></pre>
+    <p>You should get an <strong>AccessDenied</strong> XML response. Your object exists, but Block Public Access is blocking it.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Check current Block Public Access settings</h3>
+    <pre><code>aws s3api get-public-access-block --bucket learn-devops-YOURNAME-0001</code></pre>
+    <p>All four settings should show <code>true</code>.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Disable BPA for public policies only</h3>
+    <p>We're turning off exactly one BPA setting — the one that blocks public bucket policies. The other three stay on.</p>
+    <pre><code>aws s3api put-public-access-block \
+  --bucket learn-devops-YOURNAME-0001 \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,\
+IgnorePublicAcls=true,\
+BlockPublicPolicy=false,\
+RestrictPublicBuckets=true</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Add a public-read bucket policy</h3>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicReadForWebsite",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::learn-devops-YOURNAME-0001/*"
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 public-policy.json
+
+aws s3api put-bucket-policy \
+  --bucket learn-devops-YOURNAME-0001 \
+  --policy file://public-policy.json</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify public access works now</h3>
+    <pre><code>curl https://learn-devops-YOURNAME-0001.s3.ap-southeast-1.amazonaws.com/index.html</code></pre>
+    <p>You should see <strong>"Hello from S3 static site!"</strong>. You've just done the core of static website hosting.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Scenario: Lock it down (backup bucket)</h3>
+    <p>Now reverse it. Your backup bucket should <em>not</em> be public. Delete the public policy and re-enable full BPA:</p>
+    <pre><code>aws s3api delete-bucket-policy --bucket learn-devops-YOURNAME-0001
+
+aws s3api put-public-access-block \
+  --bucket learn-devops-YOURNAME-0001 \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,\
+IgnorePublicAcls=true,\
+BlockPublicPolicy=true,\
+RestrictPublicBuckets=true</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify it's locked again</h3>
+    <pre><code>curl https://learn-devops-YOURNAME-0001.s3.ap-southeast-1.amazonaws.com/index.html</code></pre>
+    <p>Back to AccessDenied. Your bucket is private, ready for backup data.</p>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> Step 5 is exactly what you'll do to host your static site. Step 8 is the default state for your backup bucket. You just toggled between both worlds in under 10 minutes.
+</div>
+
+<h2>5. Condition Keys Worth Knowing</h2>
+<p>Bucket policy conditions make policies smart. Here are three you'll use:</p>
+
+<table>
+  <thead><tr><th>Condition</th><th>What it does</th><th>Example value</th></tr></thead>
+  <tbody>
+    <tr><td><code>aws:SecureTransport</code></td><td>Require HTTPS — deny any HTTP request</td><td><code>"false"</code> (deny if NOT secure)</td></tr>
+    <tr><td><code>s3:x-amz-server-side-encryption</code></td><td>Require a specific encryption type on upload</td><td><code>"AES256"</code> or <code>"aws:kms"</code></td></tr>
+    <tr><td><code>s3:signatureversion</code></td><td>Require SigV4 (block older signing protocols)</td><td><code>"AWS4-HMAC-SHA256"</code></td></tr>
+  </tbody>
+</table>
+
+<p>Example: a policy that allows uploads <strong>but only over HTTPS and only with server-side encryption</strong>:</p>
+
+<pre><code>{
+  "Effect": "Deny",
+  "Principal": "*",
+  "Action": "s3:PutObject",
+  "Resource": "arn:aws:s3:::backup-bucket/*",
+  "Condition": {
+    "Bool": { "aws:SecureTransport": "false" }
+  }
+}</code></pre>
+
+<p>This doesn't grant access — it <em>denies</em> any insecure upload. Pair it with an Allow statement for your IAM role, and you've enforced encryption in transit.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>6. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>7. Primary Source</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-policy-language-overview.html">S3 User Guide — Policy language overview</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html">S3 User Guide — Bucket policy examples</a> (bookmark this — you'll refer to it in real work)</li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0001-s3-core-concepts.html">0001: Core Concepts</a></p>
+  <p><strong>Next:</strong> <em>0003 — Versioning &amp; Lifecycle Policies</em> (for your backup project)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "Which policy type requires an explicit Principal field?",
+    opts: ["IAM user policy", "IAM role policy", "Bucket policy", "S3 ACL"],
+    correct: 2,
+    explain: "Bucket policies are resource-based — they must specify who (the Principal) is being granted or denied. IAM policies know the principal implicitly because they're attached to a user/role."
+  },
+  {
+    q: "An IAM policy says Allow. A bucket policy says Deny. What happens?",
+    opts: ["Allow wins (IAM is authoritative)", "Deny wins (explicit deny trumps allow)", "It's an error — conflicting policies are rejected", "Access is random — depends on the API endpoint"],
+    correct: 1,
+    explain: "An explicit Deny in any policy (IAM or bucket) always overrides any Allow. This is the fundamental rule of AWS policy evaluation."
+  },
+  {
+    q: "What's the ARN for all objects in a bucket called 'my-data'?",
+    opts: ["arn:aws:s3::my-data", "arn:aws:s3:::my-data", "arn:aws:s3:::my-data/*", "arn:aws:s3::my-data/*"],
+    correct: 2,
+    explain: "arn:aws:s3:::my-data/* — there are three colons after s3 (service:region:account), with region and account left blank. /* at the end targets objects."
+  },
+  {
+    q: "ListBucket is a _____-level action. GetObject is an _____-level action.",
+    opts: ["bucket, object", "object, bucket", "account, bucket", "prefix, bucket"],
+    correct: 0,
+    explain: "ListBucket operates on the bucket itself (arn:aws:s3:::bucket-name). GetObject operates on objects (arn:aws:s3:::bucket-name/*). You need separate statements for each."
+  },
+  {
+    q: "A new S3 bucket has BlockPublicPolicy=true. You add a public-read policy. Result?",
+    opts: ["The object becomes public", "The policy is accepted but has no effect", "Access is intermittent", "The bucket is deleted"],
+    correct: 1,
+    explain: "BPA overrides policies. The bucket accepts the policy document, but BlockPublicPolicy prevents it from taking effect for public access."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "Which BPA setting should you disable to allow a static website bucket policy to work?",
+    opts: ["BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets"],
+    correct: 2,
+    explain: "BlockPublicPolicy prevents any bucket policy that grants public access from taking effect. You must disable it to host a public static site."
+  },
+  {
+    q: "You need to grant a specific external AWS account read access to your bucket. Which mechanism?",
+    opts: ["IAM role with trust policy", "Bucket policy with account Principal", "IAM user in your account", "ACL only"],
+    correct: 1,
+    explain: "Use a bucket policy with Principal set to the external account ARN. IAM roles and users are for identities within your account."
+  },
+  {
+    q: "Which condition key enforces that uploads go over HTTPS?",
+    opts: ["s3:x-amz-server-side-encryption", "aws:SecureTransport", "s3:signatureversion", "aws:SourceIp"],
+    correct: 1,
+    explain: "aws:SecureTransport checks whether the request arrived via HTTPS. Use it in a Deny statement to reject HTTP uploads."
+  },
+  {
+    q: "What curl flag should you use to test an HTTPS S3 object URL?",
+    opts: ["-X GET", "-k", "--http2", "Just the URL — curl defaults to GET over the protocol in the URL"],
+    correct: 3,
+    explain: "curl automatically uses GET and follows the protocol in the URL. Use -I for headers only, -o to save to file, -v for verbose."
+  },
+  {
+    q: "Your bucket policy grants GetObject to Principal '*'. A user in another account tries to download. The bucket has RestrictPublicBuckets=true. Result?",
+    opts: ["Download succeeds", "Access denied (restricted to your account only)", "502 Bad Gateway", "The object redirects to a sign-in page"],
+    correct: 1,
+    explain: "RestrictPublicBuckets limits public access to only principals within the bucket owner's account. Cross-account anonymous access is blocked even though the policy allows '*'."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

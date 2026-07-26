@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>S3 CLI Quick Reference</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<nav class="breadcrumb"><a href="../lessons/0001-s3-core-concepts.html">&larr; Back to course</a></nav>
+<main>
+<h1>S3 CLI Quick Reference</h1>
+<p class="subtitle">High-frequency commands. Print me.</p>
+
+<h2>High-level (<code>aws s3</code>)</h2>
+<table>
+  <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>aws s3 ls</code></td><td>List all buckets</td></tr>
+    <tr><td><code>aws s3 ls s3://bucket/prefix/</code></td><td>List objects in a bucket/prefix</td></tr>
+    <tr><td><code>aws s3 cp file.txt s3://bucket/key</code></td><td>Upload a file</td></tr>
+    <tr><td><code>aws s3 cp s3://bucket/key file.txt</code></td><td>Download a file</td></tr>
+    <tr><td><code>aws s3 cp s3://src/key s3://dst/key</code></td><td>Copy between buckets (even cross-region)</td></tr>
+    <tr><td><code>aws s3 mv s3://bucket/old s3://bucket/new</code></td><td>Move/rename an object</td></tr>
+    <tr><td><code>aws s3 rm s3://bucket/key</code></td><td>Delete an object</td></tr>
+    <tr><td><code>aws s3 rm s3://bucket/ --recursive</code></td><td>Delete all objects in a bucket</td></tr>
+    <tr><td><code>aws s3 sync ./local s3://bucket/</code></td><td>Sync local dir to S3 (uploads new/changed)</td></tr>
+    <tr><td><code>aws s3 sync s3://bucket/ ./local</code></td><td>Sync S3 to local dir</td></tr>
+    <tr><td><code>aws s3 mb s3://bucket-name</code></td><td>Create a bucket (make bucket)</td></tr>
+    <tr><td><code>aws s3 rb s3://bucket-name</code></td><td>Remove an empty bucket (remove bucket)</td></tr>
+    <tr><td><code>aws s3 rb s3://bucket-name --force</code></td><td>Remove bucket and all its contents</td></tr>
+    <tr><td><code>aws s3 website s3://bucket/ --index-document index.html --error-document error.html</code></td><td>Enable static website hosting</td></tr>
+    <tr><td><code>aws s3 presign s3://bucket/key --expires-in 3600</code></td><td>Generate a pre-signed URL (1 hour expiry)</td></tr>
+  </tbody>
+</table>
+
+<h2>Low-level (<code>aws s3api</code>)</h2>
+<table>
+  <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>aws s3api create-bucket --bucket name --region region --create-bucket-configuration LocationConstraint=region</code></td><td>Create bucket (full control)</td></tr>
+    <tr><td><code>aws s3api head-object --bucket name --key key</code></td><td>Get object metadata (no download)</td></tr>
+    <tr><td><code>aws s3api get-object --bucket name --key key outfile</code></td><td>Download an object (low-level)</td></tr>
+    <tr><td><code>aws s3api put-object --bucket name --key key --body file</code></td><td>Upload an object (low-level)</td></tr>
+    <tr><td><code>aws s3api put-bucket-versioning --bucket name --versioning-configuration Status=Enabled</code></td><td>Enable versioning</td></tr>
+    <tr><td><code>aws s3api get-bucket-policy --bucket name</code></td><td>Get bucket policy</td></tr>
+    <tr><td><code>aws s3api put-bucket-policy --bucket name --policy file://policy.json</code></td><td>Set bucket policy</td></tr>
+    <tr><td><code>aws s3api put-bucket-encryption --bucket name --server-side-encryption-configuration file://sse.json</code></td><td>Set default encryption</td></tr>
+    <tr><td><code>aws s3api get-bucket-lifecycle-configuration --bucket name</code></td><td>Get lifecycle rules</td></tr>
+    <tr><td><code>aws s3api put-bucket-lifecycle-configuration --bucket name --lifecycle-configuration file://lifecycle.json</code></td><td>Set lifecycle rules</td></tr>
+    <tr><td><code>aws s3api put-public-access-block --bucket name --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true</code></td><td>Block all public access</td></tr>
+  </tbody>
+</table>
+
+<h2>Common flags</h2>
+<table>
+  <thead><tr><th>Flag</th><th>Applies to</th><th>Purpose</th></tr></thead>
+  <tbody>
+    <tr><td><code>--storage-class STANDARD_IA</code></td><td><code>cp</code>, <code>sync</code>, <code>put-object</code></td><td>Set storage class on upload</td></tr>
+    <tr><td><code>--recursive</code></td><td><code>cp</code>, <code>rm</code>, <code>ls</code></td><td>Apply to prefix recursively</td></tr>
+    <tr><td><code>--exclude "*.tmp" --include "*.log"</code></td><td><code>cp</code>, <code>sync</code>, <code>rm</code></td><td>Filter by pattern (filters applied in order)</td></tr>
+    <tr><td><code>--dryrun</code></td><td><code>cp</code>, <code>sync</code>, <code>rm</code></td><td>Show what would happen, don't do it</td></tr>
+    <tr><td><code>--delete</code></td><td><code>sync</code></td><td>Remove destination files not in source</td></tr>
+    <tr><td><code>--content-type "text/html"</code></td><td><code>cp</code>, <code>put-object</code></td><td>Set Content-Type (critical for static sites)</td></tr>
+    <tr><td><code>--metadata '{"key":"value"}'</code></td><td><code>cp</code>, <code>put-object</code></td><td>Set user-defined metadata</td></tr>
+    <tr><td><code>--region</code></td><td>All</td><td>Override default region</td></tr>
+    <tr><td><code>--profile</code></td><td>All</td><td>Use a specific named profile</td></tr>
+  </tbody>
+</table>
+</main>
+</body>
+</html>

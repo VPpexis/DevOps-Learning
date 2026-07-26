@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0004 — Server-Side Encryption</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0003-versioning-lifecycle.html">&larr; 0003: Versioning &amp; Lifecycle</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  Server-Side Encryption
+</nav>
+
+<main>
+<h1>Lesson 0004: Server-Side Encryption</h1>
+<p class="subtitle">Your backup data is encrypted at rest. How do you know?</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. Encryption at Rest vs. In Transit</h2>
+
+<table>
+  <thead><tr><th></th><th>At rest</th><th>In transit</th></tr></thead>
+  <tbody>
+    <tr><td><strong>What's protected?</strong></td><td>Data stored on disk in AWS data centers</td><td>Data traveling between your client and S3</td></tr>
+    <tr><td><strong>Threat model</strong></td><td>Someone physically steals a hard drive; data center breach</td><td>Man-in-the-middle intercepts your upload</td></tr>
+    <tr><td><strong>S3 mechanism</strong></td><td>Server-Side Encryption (SSE)</td><td>HTTPS (TLS)</td></tr>
+    <tr><td><strong>Enforced by</strong></td><td>Default encryption setting or bucket policy</td><td>Bucket policy with <code>aws:SecureTransport</code></td></tr>
+    <tr><td><strong>Is it on by default?</strong></td><td>Yes — since January 2023, new objects are automatically encrypted with SSE-S3</td><td>No — S3 accepts HTTP unless you block it</td></tr>
+  </tbody>
+</table>
+
+<p>This lesson focuses on <strong>encryption at rest</strong> — what happens to your data after it reaches S3. You already saw encryption in transit in Lesson 0002 (the <code>aws:SecureTransport</code> condition key). We'll combine both at the end.</p>
+
+<h2>2. The SSE Options</h2>
+<p>S3 offers four server-side encryption options. They all work the same way from your perspective: you upload data, S3 encrypts it before writing to disk, and decrypts it when you download. The difference is <strong>who manages the key</strong>.</p>
+
+<table>
+  <thead><tr><th>Option</th><th>Key managed by</th><th>Cost</th><th>Audit trail</th><th>Use when</th></tr></thead>
+  <tbody>
+    <tr><td><strong>SSE-S3</strong></td><td>AWS (fully managed)</td><td>Free</td><td>None</td><td>Default choice. Simplest. No reason not to use it.</td></tr>
+    <tr><td><strong>SSE-KMS</strong></td><td>AWS KMS (you control key policy)</td><td>~$1/month per key + per-request charges</td><td>CloudTrail logs every encrypt/decrypt</td><td>Compliance requirements; need to control key rotation; need to separate encrypt and decrypt permissions</td></tr>
+    <tr><td><strong>SSE-C</strong></td><td>You (provide key with each request)</td><td>Free</td><td>None (AWS never stores your key)</td><td>Regulatory requirement that you hold the keys. Rare — most workloads use KMS.</td></tr>
+    <tr><td><strong>DSSE-KMS</strong></td><td>AWS KMS (dual-layer)</td><td>Higher than SSE-KMS</td><td>CloudTrail</td><td>Highest-security workloads. Applies two independent encryption layers.</td></tr>
+  </tbody>
+</table>
+
+<div class="callout">
+  <strong>SSE-S3 vs. SSE-KMS is the decision that matters for most real workloads.</strong> SSE-S3 is free and invisible. SSE-KMS gives you control, audit, and the ability to revoke access by disabling the key. For a backup bucket, SSE-KMS means you can prove every backup was encrypted with a specific key, and you can cryptographically shred all backups by deleting the key.
+</div>
+
+<h2>3. Default Encryption</h2>
+<p>Since January 5, 2023, <strong>all new objects uploaded to S3 are automatically encrypted with SSE-S3</strong> — even if you don't specify anything. This is a bucket-level setting called <em>default encryption</em>. Every new bucket has it enabled out of the box.</p>
+
+<p>You can change the default encryption mode (e.g., to SSE-KMS) or disable it entirely, though there's rarely a reason to disable it.</p>
+
+<p>When default encryption is SSE-S3, you can still upload individual objects with a different encryption mode (SSE-KMS, SSE-C) by passing the appropriate headers. Default encryption is a fallback, not a constraint.</p>
+
+<h2>4. Enforcing Encryption with Bucket Policy</h2>
+<p>Default encryption is a convenience — it encrypts what you upload. But it doesn't <strong>prevent</strong> someone from uploading without encryption. If default encryption is off (or overridden by a PUT that omits headers), the upload succeeds unencrypted.</p>
+
+<p>To <strong>enforce</strong> encryption, you use a bucket policy with the <code>s3:x-amz-server-side-encryption</code> condition key:</p>
+
+<pre><code>{
+  "Sid": "DenyUnencryptedUploads",
+  "Effect": "Deny",
+  "Principal": "*",
+  "Action": "s3:PutObject",
+  "Resource": "arn:aws:s3:::bucket-name/*",
+  "Condition": {
+    "StringNotEquals": {
+      "s3:x-amz-server-side-encryption": "AES256"
+    }
+  }
+}</code></pre>
+
+<p>This denies any PutObject that doesn't include the <code>x-amz-server-side-encryption: AES256</code> header (SSE-S3). To enforce SSE-KMS, use <code>"aws:kms"</code> instead of <code>"AES256"</code>. To require <em>either</em>, use <code>"StringNotEqualsIfExists"</code> and check for both values.</p>
+
+<p>The difference between the condition operators matters:</p>
+<ul>
+  <li><code>StringNotEquals</code> — denies if the header is absent OR doesn't match. This is the strictest.</li>
+  <li><code>StringNotEqualsIfExists</code> — denies only if the header is present and doesn't match. Allows uploads with no encryption header at all (lets default encryption handle it).</li>
+</ul>
+
+<div class="callout callout--warn">
+  <strong>Gotcha:</strong> If you enforce SSE-KMS with <code>StringNotEquals</code> and the uploader doesn't have <code>kms:GenerateDataKey</code> permission on the KMS key, the upload fails. KMS adds a permission dependency that SSE-S3 doesn't.
+</div>
+
+<h2>5. Checking Encryption on an Object</h2>
+<p>Use <code>head-object</code> to inspect an object's encryption status without downloading it:</p>
+
+<pre><code>aws s3api head-object --bucket bucket-name --key path/to/object</code></pre>
+
+<p>Look for these fields in the response:</p>
+<ul>
+  <li><code>"ServerSideEncryption": "AES256"</code> → SSE-S3</li>
+  <li><code>"ServerSideEncryption": "aws:kms"</code> + <code>"SSEKMSKeyId"</code> → SSE-KMS</li>
+  <li><code>"ServerSideEncryption": "aws:kms:dsse"</code> → DSSE-KMS</li>
+  <li>Absent → encrypted with SSE-C (AWS doesn't report it) or unencrypted</li>
+</ul>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>6. Lab: Encrypt By Default, Enforce by Policy</h2>
+<p>Create a fresh bucket for this lesson. We'll configure default encryption, verify it works, then enforce it with a policy — including HTTPS.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create a new bucket</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-encrypt-YOURNAME-0004 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1
+
+aws s3api put-public-access-block \
+  --bucket learn-devops-encrypt-YOURNAME-0004 \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,\
+IgnorePublicAcls=true,\
+BlockPublicPolicy=true,\
+RestrictPublicBuckets=true</code></pre>
+    <p>This bucket is private and locked down by default — the right foundation for a backup bucket.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Check default encryption (should already be SSE-S3)</h3>
+    <pre><code>aws s3api get-bucket-encryption --bucket learn-devops-encrypt-YOURNAME-0004</code></pre>
+    <p>Since 2023, new buckets automatically have SSE-S3 as the default. You should see <code>"SSEAlgorithm": "AES256"</code>. If you get a <code>ServerSideEncryptionConfigurationNotFoundError</code>, default encryption isn't set — we'll set it in the next step.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload a file (default encryption handles it)</h3>
+    <pre><code>@'
+Sensitive backup data:
+  - API keys: redacted
+  - Database credentials: redacted
+  - User PII: redacted
+'@ | Out-File -Encoding UTF8 backup-secrets.txt
+
+aws s3 cp backup-secrets.txt s3://learn-devops-encrypt-YOURNAME-0004/</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify the object is encrypted</h3>
+    <pre><code>aws s3api head-object \
+  --bucket learn-devops-encrypt-YOURNAME-0004 \
+  --key backup-secrets.txt</code></pre>
+    <p>Look for <code>"ServerSideEncryption": "AES256"</code> in the output. This confirms SSE-S3 is active — even though you didn't specify encryption in the upload command.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload an object with explicit SSE-KMS</h3>
+    <p>Switch to KMS for an object that needs audit trail. Use the AWS-managed S3 key (<code>aws/s3</code>) — it already exists in every account.</p>
+    <pre><code>aws s3 cp backup-secrets.txt s3://learn-devops-encrypt-YOURNAME-0004/backup-secrets-kms.txt --sse aws:kms --sse-kms-key-id alias/aws/s3</code></pre>
+    <p>Run <code>head-object</code> again on <code>backup-secrets-kms.txt</code>. You should see <code>"ServerSideEncryption": "aws:kms"</code> and a <code>"SSEKMSKeyId"</code> field.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Enforce encryption with a bucket policy</h3>
+    <p>Now we lock the door. This policy denies any PutObject that doesn't specify SSE-S3 <strong>or</strong> SSE-KMS encryption, <strong>and</strong> requires HTTPS. It's a two-in-one enforcement.</p>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyUnencryptedUploads",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::learn-devops-encrypt-YOURNAME-0004/*",
+      "Condition": {
+        "StringNotEqualsIfExists": {
+          "s3:x-amz-server-side-encryption": ["AES256", "aws:kms"]
+        }
+      }
+    },
+    {
+      "Sid": "DenyInsecureTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": "arn:aws:s3:::learn-devops-encrypt-YOURNAME-0004/*",
+      "Condition": {
+        "Bool": {
+          "aws:SecureTransport": "false"
+        }
+      }
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 encryption-policy.json
+
+aws s3api put-bucket-policy \
+  --bucket learn-devops-encrypt-YOURNAME-0004 \
+  --policy file://encryption-policy.json</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Test: upload with explicit encryption headers (should succeed)</h3>
+    <pre><code>@'another test'@ | Out-File -Encoding UTF8 test-ok.txt
+aws s3 cp test-ok.txt s3://learn-devops-encrypt-YOURNAME-0004/ --sse AES256</code></pre>
+    <p>This succeeds because the <code>x-amz-server-side-encryption: AES256</code> header is present and matches the bucket policy's allowed values.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Test: upload without encryption via <code>s3api put-object</code> (should fail)</h3>
+    <pre><code>@'this should be rejected'@ | Out-File -Encoding UTF8 test-fail.txt
+aws s3api put-object \
+  --bucket learn-devops-encrypt-YOURNAME-0004 \
+  --key test-fail.txt \
+  --body test-fail.txt</code></pre>
+    <p>You get <strong>AccessDenied</strong>. The policy's Deny statement blocks any PutObject missing the required encryption header. Even though default encryption would have encrypted it, the <em>policy</em> demands the header on the request.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Confirm your policy is working — audit the bucket</h3>
+    <pre><code>aws s3api head-object --bucket learn-devops-encrypt-YOURNAME-0004 --key test-ok.txt
+aws s3api get-bucket-policy --bucket learn-devops-encrypt-YOURNAME-0004</code></pre>
+    <p><code>test-ok.txt</code> shows <code>"ServerSideEncryption": "AES256"</code>. The bucket policy confirms both Deny rules are in place. Your backup bucket is now cryptographically enforced.</p>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> Every production backup pipeline needs this. Default encryption gives you a safety net (any upload is encrypted). The bucket policy gives you enforcement (no one can accidentally or maliciously upload unencrypted data). Together, they ensure your backup data is encrypted at rest with zero configuration from the application doing the uploading.
+</div>
+
+<h2>7. KMS Key Permissions — The Hidden Dependency</h2>
+<p>When you enforce SSE-KMS with a bucket policy, the uploader needs <strong>both</strong> S3 PutObject permission <strong>and</strong> KMS permissions to use the key. Specifically:</p>
+
+<pre><code>{
+  "Effect": "Allow",
+  "Action": [
+    "kms:GenerateDataKey",
+    "kms:Decrypt"
+  ],
+  "Resource": "arn:aws:kms:region:account:key/key-id"
+}</code></pre>
+
+<p>S3 uses <code>kms:GenerateDataKey</code> to create a unique data key for each object (envelope encryption). It uses <code>kms:Decrypt</code> when you download. If the uploader's IAM policy doesn't include these, the upload fails — even if S3 access and the bucket policy are correct.</p>
+
+<p>This is the #1 cause of "I have S3 permissions, why does my upload fail?" when SSE-KMS is enforced.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>8. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCES -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>9. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingEncryption.html">S3 User Guide — Protecting data using encryption</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html">S3 User Guide — Using SSE-KMS</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/default-encryption-faq.html">S3 User Guide — Default encryption FAQ</a></li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0003-versioning-lifecycle.html">0003: Versioning &amp; Lifecycle Policies</a></p>
+  <p><strong>Next:</strong> <em>0005 — CORS Configuration</em> (for your static website project)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "In a versioned bucket, what happens when you run `aws s3 rm s3://bucket/file.txt`?",
+    opts: ["The object is permanently deleted", "A delete marker is added — previous versions are preserved", "S3 returns an error — you must specify --version-id", "Only the latest real version is removed"],
+    correct: 1,
+    explain: "A simple delete (no version ID) adds a delete marker. All previous versions remain — you can restore the object by deleting the marker."
+  },
+  {
+    q: "What lifecycle action permanently removes old overwritten versions after N days?",
+    opts: ["ExpiredObjectDeleteMarker", "CurrentVersionExpiration", "NoncurrentVersionExpiration", "AbortIncompleteMultipartUpload"],
+    correct: 2,
+    explain: "NoncurrentVersionExpiration deletes old (noncurrent) versions after the specified number of days."
+  },
+  {
+    q: "What's the minimum days an object must stay in S3 Standard before transitioning to Standard-IA via lifecycle?",
+    opts: ["0 days", "7 days", "30 days", "90 days"],
+    correct: 2,
+    explain: "S3 enforces a 30-day minimum in Standard before transitioning to Standard-IA. Setting fewer days doesn't speed it up — you just get charged for 30 days anyway."
+  },
+  {
+    q: "Once S3 bucket versioning is enabled, can you fully disable it?",
+    opts: ["Yes, toggle it off in the console", "No, you can only suspend it", "Yes, by contacting AWS Support", "It disables automatically after 90 days of inactivity"],
+    correct: 1,
+    explain: "Versioning is a one-way door. Once enabled, it can only be suspended — never fully disabled. Suspension stops creating new versions but preserves all existing ones."
+  },
+  {
+    q: "You overwrite a 1 GB backup file 30 times in a versioned bucket. How much total storage are you billed for (no lifecycle policy)?",
+    opts: ["1 GB", "30 GB", "15 GB", "2 GB"],
+    correct: 1,
+    explain: "Every version occupies storage and you pay for it. 30 overwrites = 30 versions = 30 GB. Without lifecycle policies, versioning costs grow linearly with writes."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "Which SSE option is free, fully managed by AWS, and enabled by default on all new buckets since 2023?",
+    opts: ["SSE-KMS", "SSE-C", "SSE-S3", "Client-side encryption"],
+    correct: 2,
+    explain: "SSE-S3 (AES256) is free, AWS-managed, and is the automatic default for all new S3 objects uploaded since January 2023."
+  },
+  {
+    q: "What KMS permissions does an uploader need to PUT an object with SSE-KMS?",
+    opts: ["kms:ListKeys only", "kms:Encrypt only", "kms:GenerateDataKey and kms:Decrypt", "kms:CreateKey and kms:ScheduleKeyDeletion"],
+    correct: 2,
+    explain: "S3 uses kms:GenerateDataKey to create a per-object data key (envelope encryption) and kms:Decrypt when downloading. Both are needed."
+  },
+  {
+    q: "Which condition key in a bucket policy denies uploads that don't specify encryption?",
+    opts: ["aws:SecureTransport", "s3:x-amz-server-side-encryption", "s3:signatureversion", "s3:RequestObjectTagKeys"],
+    correct: 1,
+    explain: "s3:x-amz-server-side-encryption checks the encryption header on the request. Use it with StringNotEquals to deny requests missing the required value."
+  },
+  {
+    q: "What's the difference between StringNotEquals and StringNotEqualsIfExists in a condition?",
+    opts: ["No difference — they're aliases", "IfExists allows requests with no header; without IfExists, missing headers are denied too", "IfExists adds a delay before enforcement", "IfExists only works with KMS, not SSE-S3"],
+    correct: 1,
+    explain: "StringNotEqualsIfExists evaluates only when the key is present — if the header is absent, the condition doesn't apply. StringNotEquals treats a missing key as a mismatch, so it denies absent headers too."
+  },
+  {
+    q: "A bucket has default encryption set to SSE-S3. A user uploads without specifying encryption. The bucket policy denies PutObject without the AES256 header. What happens?",
+    opts: ["Upload succeeds — default encryption handles it", "Upload denied — the policy requires the header even though default encryption would have encrypted it anyway", "Upload succeeds but the object is unencrypted", "S3 returns 500 Internal Server Error"],
+    correct: 1,
+    explain: "Bucket policy is evaluated independently of default encryption. If the policy requires the x-amz-server-side-encryption header in the request and it's absent, the request is denied — default encryption never gets a chance to apply."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>
