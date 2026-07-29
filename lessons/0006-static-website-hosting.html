@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0006 — Static Website Hosting on S3</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0005-cors-configuration.html">&larr; 0005: CORS</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  Static Website Hosting
+</nav>
+
+<main>
+<h1>Lesson 0006: Static Website Hosting on S3</h1>
+<p class="subtitle">Project #1: Deploy a real website to S3, from scratch, in under 10 minutes.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. Two Ways to Access an S3 Object via HTTP</h2>
+<p>S3 exposes your objects through <strong>two different HTTP endpoints</strong>. They look similar but behave differently:</p>
+
+<table>
+  <thead><tr><th></th><th>REST API Endpoint</th><th>Website Endpoint</th></tr></thead>
+  <tbody>
+    <tr><td><strong>URL format</strong></td><td><code>bucket.s3.region.amazonaws.com/key</code></td><td><code>bucket.s3-website-region.amazonaws.com/key</code></td></tr>
+    <tr><td><strong>Protocol</strong></td><td>HTTP <em>and</em> HTTPS</td><td>HTTP only (no HTTPS)</td></tr>
+    <tr><td><strong>Index document</strong></td><td>No — <code>/</code> returns an XML listing or 403</td><td>Yes — <code>/</code> serves <code>index.html</code></td></tr>
+    <tr><td><strong>Error pages</strong></td><td>No — returns XML error</td><td>Yes — returns your custom <code>error.html</code></td></tr>
+    <tr><td><strong>Redirect rules</strong></td><td>No</td><td>Yes — bucket-level routing rules</td></tr>
+    <tr><td><strong>How to enable</strong></td><td>Always active (REST API)</td><td>Must be enabled per bucket</td></tr>
+    <tr><td><strong>Use case</strong></td><td>Programmatic access, direct downloads, API</td><td>Browser-facing static websites</td></tr>
+  </tbody>
+</table>
+
+<div class="callout callout--warn">
+  <strong>Critical detail:</strong> The website endpoint does <strong>not</strong> support HTTPS. For a production static site with HTTPS, you put CloudFront in front of S3. We'll cover that in a future lesson. For now, the website endpoint is HTTP-only — fine for learning, not for production.
+</div>
+
+<h2>2. What "Enable Static Website Hosting" Actually Does</h2>
+<p>When you enable static website hosting on a bucket, S3 adds three layers of behavior:</p>
+
+<ol>
+  <li><strong>Index document routing:</strong> A request to <code>/</code> or <code>/folder/</code> returns <code>/index.html</code> or <code>/folder/index.html</code>. This is what makes a URL like <code>mysite.com/blog/</code> serve <code>blog/index.html</code> without showing the filename in the URL.</li>
+  <li><strong>Error document routing:</strong> When S3 would normally return a 404 or 403, it instead serves your custom error page (e.g., <code>error.html</code>). The HTTP status code is still 404 — the browser just gets a nice page instead of ugly XML.</li>
+  <li><strong>Redirect rules:</strong> Optional XML/JSON routing rules that map old URLs to new ones. Useful for site migrations.</li>
+</ol>
+
+<p>Under the hood, S3 adds a lightweight HTTP layer on top of the object store that intercepts requests and applies these rules before reaching for the actual S3 objects.</p>
+
+<h2>3. The Complete Recipe — What You Need</h2>
+<p>A working S3 static website requires <strong>four things</strong> configured correctly. Miss any one and the site breaks:</p>
+
+<table>
+  <thead><tr><th>#</th><th>What</th><th>CLI command</th><th>Miss it →</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>Content uploaded</td><td><code>aws s3 cp index.html s3://bucket/</code></td><td>Empty site, 404</td></tr>
+    <tr><td>2</td><td>Static website hosting enabled</td><td><code>aws s3 website s3://bucket/ --index-document index.html --error-document error.html</code></td><td>REST endpoint only; no index/error routing</td></tr>
+    <tr><td>3</td><td>Public-read bucket policy</td><td><code>aws s3api put-bucket-policy</code> with <code>s3:GetObject</code> for <code>Principal: *</code></td><td>403 on every request</td></tr>
+    <tr><td>4</td><td>BPA selectively disabled</td><td><code>BlockPublicPolicy=false</code>, <code>RestrictPublicBuckets=false</code></td><td>Bucket policy accepted but ignored; 403</td></tr>
+  </tbody>
+</table>
+
+<p>You already know how to do all four from lessons 0001 (upload) and 0002 (policy + BPA). This lesson ties them together with the website hosting switch.</p>
+
+<h2>4. Bucket Naming for Custom Domains</h2>
+<p>If you plan to use a custom domain (e.g., <code>www.myblog.com</code>), the bucket <strong>must</strong> be named exactly the same as the domain:</p>
+
+<pre><code>Bucket name: www.myblog.com     →  Serves at: www.myblog.com.s3-website-us-east-1.amazonaws.com
+Bucket name: myblog.com         →  Serves at: myblog.com.s3-website-us-east-1.amazonaws.com</code></pre>
+
+<p>Then you create a CNAME DNS record pointing your domain to the S3 website endpoint. S3 uses the <code>Host</code> header from the incoming request to determine which bucket to serve — if the hostname doesn't match the bucket name, you get a 404.</p>
+
+<p>For today's lab, we'll use a descriptive bucket name and access it through the long S3 website URL. Custom domains (and HTTPS via CloudFront) are for a future lesson.</p>
+
+<h2>5. Limitations Worth Knowing</h2>
+<ul>
+  <li><strong>No HTTPS on the website endpoint.</strong> This is the biggest limitation. The REST endpoint supports HTTPS, but the website endpoint that gives you index/error routing does not. Production deployments use CloudFront as a TLS termination point in front of S3.</li>
+  <li><strong>No server-side scripting.</strong> It's static — HTML, CSS, JS, images, fonts only. No PHP, Python, Node.js. For dynamic behavior, your JavaScript calls APIs (which is where CORS from lesson 0005 matters).</li>
+  <li><strong>No default root object on subfolder requests via REST endpoint.</strong> <code>GET /blog/</code> via the REST endpoint does NOT return <code>/blog/index.html</code>. The website endpoint does. This is why you must enable website hosting rather than just serving objects through the REST endpoint.</li>
+</ul>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>6. Lab: Deploy a Static Website to S3</h2>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create the bucket</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-site-YOURNAME-0006 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create <code>index.html</code> — your homepage</h3>
+    <p>Copy this into your terminal (PowerShell here-string):</p>
+    <pre><code>@'
+&lt;!DOCTYPE html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+&lt;meta charset="UTF-8"&gt;
+&lt;meta name="viewport" content="width=device-width, initial-scale=1.0"&gt;
+&lt;title&gt;My S3-Hosted Site&lt;/title&gt;
+&lt;style&gt;
+  :root { --bg: #fafaf5; --fg: #1a1a1a; --accent: #e67e00; --muted: #666; --measure: 38rem; }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { max-width: var(--measure); margin: 3rem auto; padding: 0 1.2rem; font-family: Georgia, serif; line-height: 1.6; color: var(--fg); background: var(--bg); }
+  h1 { font-size: 2rem; margin-bottom: 0.5rem; color: var(--accent); }
+  .subtitle { color: var(--muted); font-style: italic; margin-bottom: 2rem; }
+  nav { margin-bottom: 2rem; }
+  nav a { color: var(--accent); text-decoration: none; margin-right: 1.5rem; }
+  nav a:hover { text-decoration: underline; }
+  .card { border: 1px solid #e0e0d8; border-radius: 6px; padding: 1.2rem; margin-bottom: 1rem; }
+  .card h2 { font-size: 1.2rem; margin-bottom: 0.3rem; }
+  .card p { color: var(--muted); margin: 0; }
+  footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid #e0e0d8; color: var(--muted); font-size: 0.85rem; }
+&lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;h1&gt;Hello, S3 World&lt;/h1&gt;
+&lt;p class="subtitle"&gt;This entire site is served from an S3 bucket. No servers. No scaling worries. Just static files on object storage.&lt;/p&gt;
+&lt;nav&gt;
+  &lt;a href="/"&gt;Home&lt;/a&gt;
+  &lt;a href="/about"&gt;About&lt;/a&gt;
+  &lt;a href="/nonexistent"&gt;Test 404&lt;/a&gt;
+&lt;/nav&gt;
+&lt;div class="card"&gt;
+  &lt;h2&gt;What just happened?&lt;/h2&gt;
+  &lt;p&gt;You enabled S3 static website hosting, wrote a bucket policy for public read, disabled the right BPA settings, and uploaded HTML files. That's all it takes.&lt;/p&gt;
+&lt;/div&gt;
+&lt;div class="card"&gt;
+  &lt;h2&gt;Under the hood&lt;/h2&gt;
+  &lt;p&gt;S3 intercepts requests to the website endpoint, applies index-document routing (GET / → index.html), handles error routing (404s → error.html), and serves the objects with correct Content-Type headers.&lt;/p&gt;
+&lt;/div&gt;
+&lt;div class="card"&gt;
+  &lt;h2&gt;Tech stack&lt;/h2&gt;
+  &lt;p&gt;S3 (hosting) + IAM (permissions) + Bucket Policy (public access) — no EC2, no load balancers, no servers.&lt;/p&gt;
+&lt;/div&gt;
+&lt;footer&gt;Hosted on S3. Deployed in under 5 minutes.&lt;/footer&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+'@ | Out-File -Encoding UTF8 index.html</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create <code>about.html</code> — a second page</h3>
+    <pre><code>@'
+&lt;!DOCTYPE html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+&lt;meta charset="UTF-8"&gt;
+&lt;title&gt;About — S3 Hosted&lt;/title&gt;
+&lt;style&gt;
+  :root { --bg: #fafaf5; --fg: #1a1a1a; --accent: #e67e00; --muted: #666; --measure: 38rem; }
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{max-width:var(--measure);margin:3rem auto;padding:0 1.2rem;font-family:Georgia,serif;line-height:1.6;color:var(--fg);background:var(--bg)}
+  h1{font-size:2rem;margin-bottom:0.5rem;color:var(--accent)}
+  p{margin-bottom:1rem}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+&lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;h1&gt;About This Site&lt;/h1&gt;
+&lt;p&gt;This page is served from &lt;strong&gt;S3 static website hosting&lt;/strong&gt;.&lt;/p&gt;
+&lt;p&gt;The URL you clicked was &lt;code&gt;/about&lt;/code&gt;. S3's website endpoint resolved it to the object at &lt;code&gt;/about&lt;/code&gt; — no file extension needed because S3 looks for the exact key.&lt;/p&gt;
+&lt;p&gt;For subfolder-style URLs like &lt;code&gt;/blog/&lt;/code&gt;, S3 automatically serves &lt;code&gt;/blog/index.html&lt;/code&gt; — this is the index document routing at work.&lt;/p&gt;
+&lt;p&gt;&lt;a href="/"&gt;&larr; Back to home&lt;/a&gt;&lt;/p&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+'@ | Out-File -Encoding UTF8 about.html</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create <code>error.html</code> — custom 404 page</h3>
+    <pre><code>@'
+&lt;!DOCTYPE html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+&lt;meta charset="UTF-8"&gt;
+&lt;title&gt;Page Not Found&lt;/title&gt;
+&lt;style&gt;
+  :root { --bg: #fafaf5; --fg: #1a1a1a; --accent: #e67e00; --muted: #666; }
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{max-width:38rem;margin:5rem auto;padding:0 1.2rem;font-family:Georgia,serif;text-align:center;line-height:1.6;color:var(--fg);background:var(--bg)}
+  h1{font-size:3rem;color:var(--accent);margin-bottom:0.5rem}
+  p{color:var(--muted);margin-bottom:1.5rem}
+  a{color:var(--accent)}
+&lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;h1&gt;404&lt;/h1&gt;
+&lt;p&gt;This page doesn't exist. But instead of ugly XML, you get this.&lt;/p&gt;
+&lt;p&gt;That's the S3 error document feature — configured when you enable static website hosting.&lt;/p&gt;
+&lt;p&gt;&lt;a href="/"&gt;&larr; Go home&lt;/a&gt;&lt;/p&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+'@ | Out-File -Encoding UTF8 error.html</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload all files</h3>
+    <pre><code>aws s3 cp index.html s3://learn-devops-site-YOURNAME-0006/ --content-type "text/html"
+aws s3 cp about.html s3://learn-devops-site-YOURNAME-0006/ --content-type "text/html"
+aws s3 cp error.html s3://learn-devops-site-YOURNAME-0006/ --content-type "text/html"
+
+aws s3 ls s3://learn-devops-site-YOURNAME-0006/</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Enable static website hosting</h3>
+    <pre><code>aws s3 website s3://learn-devops-site-YOURNAME-0006/ \
+  --index-document index.html \
+  --error-document error.html</code></pre>
+    <p>This is the moment. The website endpoint is now active. But it's still private — we haven't set the bucket policy or BPA yet.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Add the public-read bucket policy</h3>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicReadForWebsite",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::learn-devops-site-YOURNAME-0006/*"
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 website-policy.json
+
+aws s3api put-bucket-policy \
+  --bucket learn-devops-site-YOURNAME-0006 \
+  --policy file://website-policy.json</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Configure BPA — allow the public policy to take effect</h3>
+    <p>The bucket policy is in place, but BPA is silently blocking it. We need to turn off two BPA settings:</p>
+    <pre><code>aws s3api put-public-access-block \
+  --bucket learn-devops-site-YOURNAME-0006 \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,\
+IgnorePublicAcls=true,\
+BlockPublicPolicy=false,\
+RestrictPublicBuckets=false</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Access your site via the website endpoint</h3>
+    <p>Construct the URL (replace region if different):</p>
+    <pre><code># Your site is at:
+http://learn-devops-site-YOURNAME-0006.s3-website-ap-southeast-1.amazonaws.com</code></pre>
+    <p>Open this URL in your browser. You should see your styled homepage with the cards, navigation, and footer.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Test index document routing</h3>
+    <p>Navigate to: <code>http://...s3-website-.../</code></p>
+    <p>S3 serves <code>index.html</code> at the root. This is the index document feature — no filename in the URL.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Test the /about page</h3>
+    <p>Add <code>/about</code> to the URL. S3 looks for an object at exactly the key <code>about</code> — it finds <code>about.html</code> doesn't match. Wait — we uploaded <code>about.html</code> but the link goes to <code>/about</code>.</p>
+    <p>Two solutions: either rename the file to remove <code>.html</code>, or create a folder. Let's do it properly:</p>
+    <pre><code>aws s3 mv s3://learn-devops-site-YOURNAME-0006/about.html s3://learn-devops-site-YOURNAME-0006/about
+
+aws s3 cp s3://learn-devops-site-YOURNAME-0006/about - | Select-Object -First 5</code></pre>
+    <p>Now <code>/about</code> will work. S3 serves the object at key <code>about</code> regardless of extension — as long as the Content-Type is <code>text/html</code>.</p>
+    <p>Better yet, use the standard pattern: <code>/about/index.html</code> paired with the link pointing to <code>/about/</code>. That's cleaner for real sites.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Test the custom error page</h3>
+    <p>Navigate to any URL that doesn't exist: <code>/nonexistent</code> or <code>/foo/bar</code>.</p>
+    <p>Instead of the usual S3 XML error, you get your styled 404 page. The HTTP status code is still 404 — check DevTools Network tab to confirm.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Check the website configuration</h3>
+    <pre><code>aws s3api get-bucket-website --bucket learn-devops-site-YOURNAME-0006</code></pre>
+    <p>You should see the index and error document settings echoed back.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Cleanup (when you're done admiring your site)</h3>
+    <pre><code>aws s3 rm s3://learn-devops-site-YOURNAME-0006/ --recursive
+aws s3api delete-bucket --bucket learn-devops-site-YOURNAME-0006</code></pre>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission check:</strong> This is your first project deliverable. You just hosted a real, multi-page static website on S3 — with index routing, custom error pages, and proper public-read access. The only thing missing for production is HTTPS and a custom domain (CloudFront lesson coming later). Pat yourself on the back.
+</div>
+
+<h2>7. The HTTPS Gap and CloudFront Preview</h2>
+<p>The website endpoint is HTTP-only. For production, you need HTTPS. The standard architecture is:</p>
+
+<pre><code>User → CloudFront (HTTPS, CDN, custom domain)
+         │
+         ▼
+       S3 bucket (private — no public policy needed)
+</code></pre>
+
+<p>With CloudFront:</p>
+<ul>
+  <li>CloudFront terminates HTTPS and serves your custom domain (e.g., <code>www.myblog.com</code>)</li>
+  <li>CloudFront has permission to read from your S3 bucket via an <strong>Origin Access Control (OAC)</strong></li>
+  <li>The bucket policy grants access to CloudFront, not to the public</li>
+  <li>Your bucket stays <strong>completely private</strong> — no public bucket policy needed</li>
+</ul>
+
+<p>We'll cover this in a future lesson. For now, you know how to host on pure S3 — which is the foundation CloudFront builds on.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>8. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCES -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>9. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteHosting.html">S3 User Guide — Hosting a static website on Amazon S3</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/IndexDocumentSupport.html">S3 User Guide — Configuring an index document</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/CustomErrorDocSupport.html">S3 User Guide — Configuring a custom error document</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/WebsiteEndpoints.html">S3 User Guide — Website endpoints</a> (explains the REST vs website endpoint distinction)</li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0005-cors-configuration.html">0005: CORS</a></p>
+  <p><strong>Next:</strong> <em>0007 — Event Notifications (S3 → Lambda/SQS/SNS)</em></p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "What does the same-origin policy prevent?",
+    opts: ["AWS CLI from accessing cross-region buckets", "JavaScript on one domain from reading responses from another domain", "S3 from serving objects over HTTP", "IAM roles from accessing resources in other accounts"],
+    correct: 1,
+    explain: "The same-origin policy is a browser mechanism. It blocks JavaScript running on domain A from reading responses from domain B — unless CORS headers are present."
+  },
+  {
+    q: "Which response header must S3 return for a browser to allow a cross-origin JavaScript request?",
+    opts: ["X-Frame-Options", "Content-Security-Policy", "Access-Control-Allow-Origin", "Authorization"],
+    correct: 2,
+    explain: "Access-Control-Allow-Origin tells the browser which origins are permitted to access the resource. It must match the requesting origin or be '*'."
+  },
+  {
+    q: "A JS app makes a PUT request to S3 with a custom header. What does the browser send first?",
+    opts: ["A GET request to check if the object exists", "An OPTIONS preflight request", "A 302 redirect to the S3 console", "Nothing — PUT requests don't trigger CORS"],
+    correct: 1,
+    explain: "PUT requests (non-simple methods) and requests with custom headers trigger a CORS preflight — the browser sends OPTIONS first to ask whether the cross-origin request is permitted."
+  },
+  {
+    q: "A bucket has CORS with AllowedOrigins: ['https://app.com']. A script on https://staging.app.com makes the same request. Result?",
+    opts: ["Allowed — staging is a subdomain of app.com", "Blocked — origin must match exactly, including subdomain", "Allowed — CORS uses wildcard subdomain matching by default", "It depends on whether the request uses GET or PUT"],
+    correct: 1,
+    explain: "CORS origins must match exactly, including scheme, host, and port. https://staging.app.com is a completely different origin from https://app.com."
+  },
+  {
+    q: "Does curl enforce CORS when downloading from S3?",
+    opts: ["Yes — curl enforces same-origin policy like browsers", "No — CORS is a browser mechanism, curl ignores it", "Yes, but only for PUT and DELETE requests", "It depends on whether curl was compiled with CORS support"],
+    correct: 1,
+    explain: "CORS is purely a browser security feature. curl, wget, AWS CLI, and SDKs do not enforce the same-origin policy. They receive responses regardless of CORS configuration."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "What's the URL format for the S3 website endpoint in ap-southeast-1?",
+    opts: ["bucket.s3.ap-southeast-1.amazonaws.com", "bucket.s3-website-ap-southeast-1.amazonaws.com", "s3-website.bucket.ap-southeast-1.amazonaws.com", "bucket.website.s3.ap-southeast-1.amazonaws.com"],
+    correct: 1,
+    explain: "The website endpoint uses s3-website-REGION in the hostname: bucket.s3-website-ap-southeast-1.amazonaws.com. The REST endpoint uses s3.REGION."
+  },
+  {
+    q: "What does S3 do when a request hits /blog/ on a website-enabled bucket with index.html as the index document?",
+    opts: ["Returns XML listing of objects with prefix blog/", "Returns 403 Forbidden", "Returns the object at key blog/index.html", "Redirects to /blog/index.html (URL changes in browser)"],
+    correct: 2,
+    explain: "S3 internally resolves /blog/ to the object at key blog/index.html without redirecting. The browser's URL stays as /blog/. This is the index document routing feature."
+  },
+  {
+    q: "Which four things must be configured for a working S3 static website?",
+    opts: ["Versioning, lifecycle, encryption, replication", "Content uploaded, website hosting enabled, public-read policy, BPA settings allowing it", "CloudFront, Route53, ACM, Lambda@Edge", "IAM role, trust policy, KMS key, VPC endpoint"],
+    correct: 1,
+    explain: "The four essentials: (1) HTML files uploaded, (2) static website hosting enabled, (3) public-read bucket policy, (4) BlockPublicPolicy and RestrictPublicBuckets disabled."
+  },
+  {
+    q: "Why doesn't the S3 website endpoint support HTTPS?",
+    opts: ["S3 doesn't support TLS at all", "The website endpoint is a legacy feature that predates widespread HTTPS adoption on S3", "HTTPS requires SNI which conflicts with bucket-name-based virtual hosting on the legacy endpoint", "It does support HTTPS — the documentation is outdated"],
+    correct: 2,
+    explain: "The website endpoint uses virtual hosting (host-header-based routing) on a legacy architecture that doesn't support TLS SNI properly. The REST endpoint and CloudFront both support HTTPS. Production static sites use CloudFront for this reason."
+  },
+  {
+    q: "You set up S3 static website hosting but forgot to set the bucket policy. What happens when you visit the website URL?",
+    opts: ["The site works because the website endpoint bypasses IAM", "403 Forbidden (or AccessDenied XML via error routing)", "Redirect to AWS sign-in page", "The bucket is automatically made public by the website hosting setting"],
+    correct: 1,
+    explain: "Enabling static website hosting does not automatically grant public access. Without a public-read bucket policy (and BPA configured to allow it), requests to the website endpoint return 403."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

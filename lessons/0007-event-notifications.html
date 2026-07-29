@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0007 — Event Notifications</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0006-static-website-hosting.html">&larr; 0006: Static Website</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  Event Notifications
+</nav>
+
+<main>
+<h1>Lesson 0007: Event Notifications</h1>
+<p class="subtitle">S3 can tell other services when something happens. Your backup just finished. Your user just uploaded a photo. Act on it.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. What Are S3 Event Notifications?</h2>
+<p>An event notification is S3's way of saying "something just happened in this bucket." When you configure it, S3 sends a JSON message to a target service describing exactly what occurred — which object, what action, when, and by whom.</p>
+
+<p>This is the foundation for <strong>event-driven architectures</strong> on S3. Instead of polling S3 to check if something changed (expensive, slow, error-prone), you configure S3 to push events to you. Your downstream systems react in real time.</p>
+
+<h2>2. The Three Targets</h2>
+
+<table>
+  <thead><tr><th>Target</th><th>How S3 delivers</th><th>Best for</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Lambda</strong></td>
+      <td>S3 invokes the Lambda function synchronously, passing the event as the invocation payload</td>
+      <td>Real-time processing: resize uploaded images, virus scan, index new data, validate backup integrity</td>
+    </tr>
+    <tr>
+      <td><strong>SQS</strong></td>
+      <td>S3 sends a message to the queue</td>
+      <td>Buffered/decoupled processing: batch jobs, retry logic, smoothing traffic spikes</td>
+    </tr>
+    <tr>
+      <td><strong>SNS</strong></td>
+      <td>S3 publishes a message to the topic; it fans out to all subscribers</td>
+      <td>Broadcasting: email alerts, fan-out to multiple downstream systems, ops notifications</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>You can configure multiple notifications per bucket — e.g., <code>ObjectCreated</code> events go to Lambda for processing, while <code>ObjectRemoved</code> events go to SNS for alerting.</p>
+
+<h2>3. Supported Event Types</h2>
+
+<table>
+  <thead><tr><th>Category</th><th>Event type</th><th>When it fires</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="4"><strong>ObjectCreated</strong></td><td><code>s3:ObjectCreated:Put</code></td><td>Upload via PUT (CLI, SDK, console)</td></tr>
+    <tr><td><code>s3:ObjectCreated:Post</code></td><td>Upload via browser POST form</td></tr>
+    <tr><td><code>s3:ObjectCreated:Copy</code></td><td>Object copied within or between buckets</td></tr>
+    <tr><td><code>s3:ObjectCreated:*</code></td><td>Any object creation (wildcard — most common)</td></tr>
+    <tr><td rowspan="2"><strong>ObjectRemoved</strong></td><td><code>s3:ObjectRemoved:Delete</code></td><td>Permanent delete (with version ID)</td></tr>
+    <tr><td><code>s3:ObjectRemoved:DeleteMarkerCreated</code></td><td>Soft delete (no version ID, creates marker)</td></tr>
+    <tr><td rowspan="2"><strong>ObjectRestore</strong></td><td><code>s3:ObjectRestore:Post</code></td><td>Restore initiated from Glacier</td></tr>
+    <tr><td><code>s3:ObjectRestore:Completed</code></td><td>Restore from Glacier finished</td></tr>
+    <tr><td><strong>Lifecycle</strong></td><td><code>s3:LifecycleTransition</code></td><td>Object moved to a different storage class by lifecycle rule</td></tr>
+    <tr><td><strong>Replication</strong></td><td><code>s3:Replication:OperationFailedReplication</code></td><td>CRR/SRR replication failed for an object</td></tr>
+  </tbody>
+</table>
+
+<div class="callout">
+  <strong>Pro tip:</strong> Use <code>s3:ObjectCreated:*</code> as your default unless you specifically need to distinguish between Put, Post, and Copy. The wildcard catches all creation paths — including multipart upload completions.
+</div>
+
+<h2>4. Event Message Structure</h2>
+<p>When S3 sends an event, the payload looks like this (example for an SQS message):</p>
+
+<pre><code>{
+  "Records": [
+    {
+      "eventVersion": "2.1",
+      "eventSource": "aws:s3",
+      "awsRegion": "ap-southeast-1",
+      "eventTime": "2026-07-26T10:30:00.000Z",
+      "eventName": "ObjectCreated:Put",
+      "userIdentity": { "principalId": "AWS:AIDxxxxxxxx" },
+      "requestParameters": { "sourceIPAddress": "203.0.113.42" },
+      "responseElements": {
+        "x-amz-request-id": "ABC123",
+        "x-amz-id-2": "encoded-string"
+      },
+      "s3": {
+        "s3SchemaVersion": "1.0",
+        "configurationId": "BackupUploadToSQS",
+        "bucket": {
+          "name": "learn-devops-backup",
+          "ownerIdentity": { "principalId": "AIDxxxxxxxx" },
+          "arn": "arn:aws:s3:::learn-devops-backup"
+        },
+        "object": {
+          "key": "backups/db-2026-07-26.sql",
+          "size": 1048576,
+          "eTag": "d41d8cd98f00b204e9800998ecf8427e",
+          "versionId": "xyz789",
+          "sequencer": "0055AEABCDEF012345"
+        }
+      }
+    }
+  ]
+}</code></pre>
+
+<p>The key fields you'll use in downstream code:</p>
+<ul>
+  <li><code>eventName</code> — what happened (Put, Delete, etc.)</li>
+  <li><code>s3.bucket.name</code> — which bucket</li>
+  <li><code>s3.object.key</code> — which object</li>
+  <li><code>s3.object.size</code> — how big (useful for validation)</li>
+  <li><code>s3.object.versionId</code> — which version (if versioning is on)</li>
+</ul>
+
+<h2>5. Filtering — Only Notify on What You Care About</h2>
+<p>You can restrict which events fire based on <strong>object key prefix</strong> and <strong>suffix</strong>. This prevents your Lambda from being invoked for every single object in a bucket when you only care about one folder or file type.</p>
+
+<pre><code>"Filter": {
+  "Key": {
+    "FilterRules": [
+      { "Name": "prefix", "Value": "backups/" },
+      { "Name": "suffix", "Value": ".sql" }
+    ]
+  }
+}</code></pre>
+
+<p>This rule only fires for objects whose key starts with <code>backups/</code> AND ends with <code>.sql</code>. Filtering at the S3 level is cheaper and simpler than filtering inside your Lambda function — fewer invocations, less code.</p>
+
+<h2>6. Permissions — S3 Needs to Talk to the Target</h2>
+<p>For S3 to deliver events, the target must <strong>grant S3 permission</strong>. This is separate from your own IAM permissions. Each target handles it differently:</p>
+
+<table>
+  <thead><tr><th>Target</th><th>What S3 needs</th><th>How to grant it</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Lambda</strong></td><td><code>lambda:InvokeFunction</code></td><td>Add a resource-based policy on the Lambda function (S3 adds this automatically via console, CLI requires explicit policy)</td></tr>
+    <tr><td><strong>SQS</strong></td><td><code>sqs:SendMessage</code></td><td>Add a queue policy allowing Principal <code>s3.amazonaws.com</code>, conditioned on the source bucket ARN</td></tr>
+    <tr><td><strong>SNS</strong></td><td><code>sns:Publish</code></td><td>Add a topic policy allowing Principal <code>s3.amazonaws.com</code>, conditioned on the source bucket ARN</td></tr>
+  </tbody>
+</table>
+
+<p>If you configure the event notification but forget the target's resource policy, S3 silently drops the events. No error appears in CloudTrail for the bucket owner — you just never receive the notifications.</p>
+
+<div class="callout callout--warn">
+  <strong>Delivery guarantees:</strong> S3 event notifications are <strong>at-least-once</strong>. In rare cases, you may receive duplicate events for the same object action. Your downstream handler must be <strong>idempotent</strong> — able to process the same event multiple times without producing incorrect results.
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>7. Lab: S3 Event → SQS Queue</h2>
+<p>We'll use SQS as the target — simplest setup, no code to write. Create a bucket, a queue, wire them together, upload a file, and read the event from the queue.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create the bucket</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-events-YOURNAME-0007 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create an SQS queue</h3>
+    <pre><code>aws sqs create-queue --queue-name s3-events-0007 --region ap-southeast-1</code></pre>
+    <p>The response includes a <code>QueueUrl</code> — save it. It looks like:</p>
+    <pre><code>https://sqs.ap-southeast-1.amazonaws.com/123456789012/s3-events-0007</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Get the queue ARN and your AWS account ID</h3>
+    <pre><code>aws sqs get-queue-attributes \
+  --queue-url "PASTE_YOUR_QUEUE_URL" \
+  --attribute-names QueueArn
+
+aws sts get-caller-identity --query Account --output text</code></pre>
+    <p>Save the QueueArn and account ID. You'll need both in the next step.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Add a queue policy allowing S3 to send messages</h3>
+    <p>Without this, S3 has no permission to write to the queue. Create the policy file (replace placeholders):</p>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowS3ToSendMessages",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "s3.amazonaws.com"
+      },
+      "Action": "sqs:SendMessage",
+      "Resource": "PASTE_YOUR_QUEUE_ARN",
+      "Condition": {
+        "ArnLike": {
+          "aws:SourceArn": "arn:aws:s3:::learn-devops-events-YOURNAME-0007"
+        }
+      }
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 sqs-policy.json
+
+aws sqs set-queue-attributes \
+  --queue-url "PASTE_YOUR_QUEUE_URL" \
+  --attributes file://sqs-policy.json</code></pre>
+    <p>The <code>aws:SourceArn</code> condition is important — it prevents arbitrary S3 buckets from sending messages to your queue.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create the S3 event notification configuration</h3>
+    <pre><code>@'
+{
+  "QueueConfigurations": [
+    {
+      "Id": "BackupFileUploads",
+      "QueueArn": "PASTE_YOUR_QUEUE_ARN",
+      "Events": ["s3:ObjectCreated:*"],
+      "Filter": {
+        "Key": {
+          "FilterRules": [
+            { "Name": "prefix", "Value": "backups/" },
+            { "Name": "suffix", "Value": ".sql" }
+          ]
+        }
+      }
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 event-notification.json
+
+aws s3api put-bucket-notification-configuration \
+  --bucket learn-devops-events-YOURNAME-0007 \
+  --notification-configuration file://event-notification.json</code></pre>
+    <p>This tells S3: "whenever an object is created under <code>backups/</code> ending in <code>.sql</code>, send a message to this SQS queue."</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify the notification configuration</h3>
+    <pre><code>aws s3api get-bucket-notification-configuration --bucket learn-devops-events-YOURNAME-0007</code></pre>
+    <p>You should see your <code>BackupFileUploads</code> config with the queue ARN, events, and filter rules.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload a file that matches the filter (should trigger event)</h3>
+    <pre><code>@'
+-- Database backup
+-- Server: prod-db-01
+-- Date: 2026-07-26
+-- Size: 1.2 GB compressed
+'@ | Out-File -Encoding UTF8 db-backup.sql
+
+aws s3 cp db-backup.sql s3://learn-devops-events-YOURNAME-0007/backups/db-backup.sql</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload a file that does NOT match the filter (no event expected)</h3>
+    <pre><code>@'random log data'@ | Out-File -Encoding UTF8 app.log
+
+aws s3 cp app.log s3://learn-devops-events-YOURNAME-0007/logs/app.log</code></pre>
+    <p>This file is in <code>logs/</code> and ends in <code>.log</code> — it doesn't match the <code>backups/</code> prefix or <code>.sql</code> suffix. No event should be generated.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Poll the SQS queue — read the event message</h3>
+    <p>Wait a few seconds for the event to be delivered, then poll the queue:</p>
+    <pre><code>aws sqs receive-message \
+  --queue-url "PASTE_YOUR_QUEUE_URL" \
+  --max-number-of-messages 10 \
+  --wait-time-seconds 5</code></pre>
+    <p>You should receive <strong>one message</strong> (for <code>db-backup.sql</code>). The message body is JSON — inside it find <code>"Records"</code>, then <code>"s3"</code>, then <code>"object"</code>. The <code>"key"</code> field should be <code>backups/db-backup.sql</code>.</p>
+    <p>No message appears for <code>app.log</code> — the filter worked.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Inspect the full event payload</h3>
+    <p>Extract the message body and format it for readability:</p>
+    <pre><code>aws sqs receive-message \
+  --queue-url "PASTE_YOUR_QUEUE_URL" \
+  --max-number-of-messages 1 \
+  --wait-time-seconds 3 \
+  --query "Messages[0].Body" \
+  --output text</code></pre>
+    <p>You'll see the complete JSON structure from section 4 — <code>eventName</code>, <code>eventTime</code>, <code>s3.bucket.name</code>, <code>s3.object.key</code>, <code>s3.object.size</code>. This is exactly what your downstream code (Lambda, backup validator, etc.) would parse.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Cleanup</h3>
+    <pre><code>aws s3 rm s3://learn-devops-events-YOURNAME-0007/ --recursive
+aws s3api delete-bucket --bucket learn-devops-events-YOURNAME-0007
+aws sqs delete-queue --queue-url "PASTE_YOUR_QUEUE_URL"</code></pre>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> In your backup project, event notifications can trigger a Lambda that validates backup integrity (check file size, verify checksums, send Slack alert). In your static site project, a Lambda triggered by S3 events can optimize images on upload or invalidate a CloudFront cache. Event notifications are the glue that turns S3 from a passive store into an active participant in your architecture.
+</div>
+
+<h2>8. Common Event-Driven Patterns on S3</h2>
+<table>
+  <thead><tr><th>Pattern</th><th>Event</th><th>Target</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td>Image resizing</td><td><code>ObjectCreated:Put</code> on <code>uploads/*.jpg</code></td><td>Lambda</td><td>Generates thumbnails, writes them to <code>thumbnails/</code></td></tr>
+    <tr><td>Backup validation</td><td><code>ObjectCreated:*</code> on <code>backups/*</code></td><td>Lambda</td><td>Checks file size, computes checksum, sends alert if anomalous</td></tr>
+    <tr><td>Virus scanning</td><td><code>ObjectCreated:*</code> on <code>uploads/*</code></td><td>Lambda</td><td>Scans file with ClamAV; tags/quarantines if infected</td></tr>
+    <tr><td>Ops alerts</td><td><code>ObjectRemoved:*</code> anywhere</td><td>SNS → Email</td><td>Notifies team when objects are deleted (audit trail)</td></tr>
+    <tr><td>Data pipeline</td><td><code>ObjectCreated:*</code> on <code>incoming/*.csv</code></td><td>SQS → Lambda</td><td>Queue buffers uploads; Lambda processes in batches</td></tr>
+    <tr><td>Replication monitoring</td><td><code>s3:Replication:OperationFailedReplication</code></td><td>SNS</td><td>Alerts on CRR/SRR failures</td></tr>
+  </tbody>
+</table>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>9. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCES -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>10. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/NotificationHowTo.html">S3 User Guide — Enabling event notifications</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/notification-content-structure.html">S3 User Guide — Event message structure</a> (full JSON schema for every event type)</li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/EventNotifications.html">S3 User Guide — Supported event types</a> (complete list with descriptions)</li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0006-static-website-hosting.html">0006: Static Website Hosting</a></p>
+  <p><strong>Next:</strong> <em>0008 — Pre-signed URLs</em> (sharing private objects securely with time-limited links)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "What's the difference between the REST endpoint and the website endpoint for S3?",
+    opts: ["No difference — they're aliases for the same thing", "REST supports HTTPS; website supports index/error documents but only HTTP", "Website supports HTTPS; REST is HTTP only", "REST is for uploading, website is for downloading"],
+    correct: 1,
+    explain: "The REST endpoint (bucket.s3.region.amazonaws.com) supports HTTPS but requires exact key paths. The website endpoint (bucket.s3-website-region.amazonaws.com) adds index/error document routing but is HTTP-only."
+  },
+  {
+    q: "What four things are needed for a working S3 static website?",
+    opts: ["Content, website hosting enabled, public-read policy, BPA allowing the policy", "Versioning, lifecycle, encryption, replication", "CloudFront, Route53, ACM, Lambda@Edge", "IAM user, access key, bucket, object"],
+    correct: 0,
+    explain: "The essential four: uploaded HTML content, static website hosting enabled, a bucket policy granting public s3:GetObject, and BPA configured to not block the public policy."
+  },
+  {
+    q: "When you request /blog/ on a website-enabled S3 bucket, what does S3 serve?",
+    opts: ["XML listing of the blog/ prefix", "403 Forbidden", "The object at key blog/index.html (without changing the URL)", "A 302 redirect to /blog/index.html"],
+    correct: 2,
+    explain: "S3 internally resolves /blog/ to the object at blog/index.html — the browser's URL bar stays as /blog/. No redirect, just internal routing."
+  },
+  {
+    q: "Why does production S3 static hosting usually involve CloudFront?",
+    opts: ["S3 can't serve HTML files", "To get HTTPS, a custom domain, and CDN caching", "CloudFront is required by AWS terms of service", "To reduce S3 storage costs"],
+    correct: 1,
+    explain: "The S3 website endpoint doesn't support HTTPS. CloudFront terminates TLS, serves your custom domain, caches content at edge locations, and can keep the S3 bucket fully private."
+  },
+  {
+    q: "What happens if you enable static website hosting but forget to set a public-read bucket policy?",
+    opts: ["The site works — website hosting bypasses IAM", "403 Forbidden — the bucket is still private", "S3 auto-generates a public policy", "The website endpoint redirects to the AWS sign-in page"],
+    correct: 1,
+    explain: "Enabling website hosting does NOT grant public access. Without a bucket policy allowing GetObject for Principal: *, all requests are denied with 403."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "Which SQS permission must S3 be granted to deliver event notifications to a queue?",
+    opts: ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:SendMessage", "sqs:CreateQueue"],
+    correct: 2,
+    explain: "S3 needs sqs:SendMessage on the queue to deliver events. This is granted via a queue resource policy allowing Principal: s3.amazonaws.com."
+  },
+  {
+    q: "What event type wildcard should you use to catch all object creation events?",
+    opts: ["s3:ObjectCreated:Put", "s3:ObjectCreated:*", "s3:ObjectCreated:All", "s3:*"],
+    correct: 1,
+    explain: "s3:ObjectCreated:* matches Put, Post, Copy, CompleteMultipartUpload, and any future creation event types. It's the standard catch-all for object creation."
+  },
+  {
+    q: "Your notification filter has prefix=incoming/ and suffix=.csv. Which upload triggers an event?",
+    opts: ["uploads/data.csv", "incoming/data.csv", "incoming/readme.txt", "incoming/subfolder/data.csv"],
+    correct: 1,
+    explain: "The key must start with incoming/ AND end with .csv. incoming/data.csv matches both. incoming/subfolder/data.csv also matches (prefix is just the start of the key)."
+  },
+  {
+    q: "You configure an S3 event notification but the SQS queue has no resource policy allowing S3. What happens?",
+    opts: ["S3 returns an error when you configure the notification", "Events are silently dropped — no error from S3", "Events are queued for 7 days until the policy is fixed", "S3 auto-creates the necessary policy"],
+    correct: 1,
+    explain: "S3 does not validate that the target has the right permissions when you configure the notification. Events are silently dropped. Always check the target's resource policy when events aren't arriving."
+  },
+  {
+    q: "What does 'at-least-once' delivery mean for S3 event notifications?",
+    opts: ["Every event is delivered exactly once", "Events are delivered at least once, possibly more — your handler must handle duplicates", "Events are delivered at most once — some may be lost", "Delivery is guaranteed within 100ms"],
+    correct: 1,
+    explain: "S3 event notifications are delivered at-least-once. In rare cases (network retries, service disruptions), the same event may be delivered multiple times. Downstream handlers must be idempotent."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My S3-Hosted Site</title>
+<style>
+  :root { --bg: #fafaf5; --fg: #1a1a1a; --accent: #e67e00; --muted: #666; --measure: 38rem; }
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  body { max-width: var(--measure); margin: 3rem auto; padding: 0 1.2rem; font-family: Georgia, serif; line-height: 1.6; color: var(--fg); background: var(--bg); }
+  h1 { font-size: 2rem; margin-bottom: 0.5rem; color: var(--accent); }
+  .subtitle { color: var(--muted); font-style: italic; margin-bottom: 2rem; }
+  nav { margin-bottom: 2rem; }
+  nav a { color: var(--accent); text-decoration: none; margin-right: 1.5rem; }
+  nav a:hover { text-decoration: underline; }
+  .card { border: 1px solid #e0e0d8; border-radius: 6px; padding: 1.2rem; margin-bottom: 1rem; }
+  .card h2 { font-size: 1.2rem; margin-bottom: 0.3rem; }
+  .card p { color: var(--muted); margin: 0; }
+  footer { margin-top: 4rem; padding-top: 1rem; border-top: 1px solid #e0e0d8; color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<h1>Hello, S3 World</h1>
+<p class="subtitle">This entire site is served from an S3 bucket. No servers. No scaling worries. Just static files on object storage.</p>
+<nav>
+  <a href="/">Home</a>
+  <a href="/about">About</a>
+  <a href="/nonexistent">Test 404</a>
+</nav>
+<div class="card">
+  <h2>What just happened?</h2>
+  <p>You enabled S3 static website hosting, wrote a bucket policy for public read, disabled the right BPA settings, and uploaded HTML files. That's all it takes.</p>
+</div>
+<div class="card">
+  <h2>Under the hood</h2>
+  <p>S3 intercepts requests to the website endpoint, applies index-document routing (GET / → index.html), handles error routing (404s → error.html), and serves the objects with correct Content-Type headers.</p>
+</div>
+<div class="card">
+  <h2>Tech stack</h2>
+  <p>S3 (hosting) + IAM (permissions) + Bucket Policy (public access) — no EC2, no load balancers, no servers.</p>
+</div>
+<footer>Hosted on S3. Deployed in under 5 minutes.</footer>
+</body>
+</html>

@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0005 — CORS Configuration</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0004-encryption.html">&larr; 0004: Encryption</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  CORS Configuration
+</nav>
+
+<main>
+<h1>Lesson 0005: CORS Configuration</h1>
+<p class="subtitle">Your static site loads JS from S3. The browser blocks it. CORS is the handshake that says "this is OK."</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. The Problem CORS Solves</h2>
+<p>Browsers enforce the <strong>same-origin policy</strong>: JavaScript running on <code>https://mysite.com</code> cannot make requests to <code>https://my-bucket.s3.amazonaws.com/data.json</code>. The browser blocks the request before it even reaches S3.</p>
+
+<p>This is a <strong>browser security feature</strong>, not an S3 permission issue. S3 would happily serve the file. The browser won't let the JS read the response because the origins don't match.</p>
+
+<pre><code>┌─────────────────────┐     GET /data.json      ┌──────────────────────┐
+│  https://mysite.com │ ──────────────────────►  │  S3 bucket           │
+│  (HTML + JS)        │ ◄──────────────────────  │  (your files)        │
+│                     │   Response: 200 OK       │                      │
+│  JS tries to read   │                          │                      │
+│  the response...    │   ❌ BLOCKED BY BROWSER  │                      │
+│                     │   "No Access-Control-    │                      │
+│                     │    Allow-Origin header"  │                      │
+└─────────────────────┘                          └──────────────────────┘</code></pre>
+
+<p><strong>CORS (Cross-Origin Resource Sharing)</strong> is the mechanism that tells the browser: "Yes, this cross-origin request is allowed." It works through HTTP headers — the S3 bucket includes specific response headers that the browser checks before allowing JS to access the response.</p>
+
+<p>Important: CORS is <strong>not an access control mechanism</strong>. It doesn't replace IAM policies or bucket policies. It only relaxes the browser's same-origin restrictions. curl, wget, and the AWS CLI don't enforce CORS at all.</p>
+
+<h2>2. How CORS Works — Preflight and Simple Requests</h2>
+
+<p>There are two types of cross-origin requests:</p>
+
+<h3>Simple Requests</h3>
+<p>GET, HEAD, and POST (with certain content types) are "simple." The browser sends the request directly and checks the response for CORS headers:</p>
+
+<pre><code>GET /photo.jpg HTTP/1.1
+Host: my-bucket.s3.amazonaws.com
+Origin: https://mysite.com
+
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: https://mysite.com    ← browser checks this
+Content-Type: image/jpeg</code></pre>
+
+<h3>Preflighted Requests</h3>
+<p>PUT, DELETE, custom headers, or non-simple content types trigger a <strong>preflight</strong>. The browser first sends an OPTIONS request asking "is this allowed?" before sending the actual request:</p>
+
+<pre><code>OPTIONS /data.json HTTP/1.1                ← browser asks first
+Host: my-bucket.s3.amazonaws.com
+Origin: https://mysite.com
+Access-Control-Request-Method: PUT
+Access-Control-Request-Headers: x-custom-header
+
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: https://mysite.com
+Access-Control-Allow-Methods: GET, PUT, POST
+Access-Control-Allow-Headers: x-custom-header
+Access-Control-Max-Age: 3600               ← cache preflight for 1 hour
+
+PUT /data.json HTTP/1.1                    ← then the actual request
+...</code></pre>
+
+<h2>3. CORS Headers — The Key Players</h2>
+
+<table>
+  <thead><tr><th>Response header</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td><code>Access-Control-Allow-Origin</code></td><td>Which origin(s) can access the resource. <code>*</code> means any origin. Specific values like <code>https://mysite.com</code> are more secure.</td></tr>
+    <tr><td><code>Access-Control-Allow-Methods</code></td><td>Which HTTP methods are allowed for cross-origin requests: <code>GET</code>, <code>PUT</code>, <code>POST</code>, <code>DELETE</code>, <code>HEAD</code>.</td></tr>
+    <tr><td><code>Access-Control-Allow-Headers</code></td><td>Which request headers the browser may send. Common: <code>Content-Type</code>, <code>Authorization</code>, <code>x-amz-*</code>.</td></tr>
+    <tr><td><code>Access-Control-Max-Age</code></td><td>How many seconds the browser can cache the preflight response. Reduces OPTIONS calls.</td></tr>
+    <tr><td><code>Access-Control-Expose-Headers</code></td><td>Which response headers the browser's JS can read. By default, only <code>Cache-Control</code>, <code>Content-Language</code>, <code>Content-Type</code>, <code>Expires</code>, <code>Last-Modified</code>, <code>Pragma</code> are exposed. To read <code>x-amz-meta-*</code> or <code>ETag</code> from JS, expose them here.</td></tr>
+  </tbody>
+</table>
+
+<h2>4. S3 CORS Configuration Format</h2>
+<p>S3 stores CORS rules as a JSON (or XML) document on the bucket. This is the JSON format used by <code>put-bucket-cors</code>:</p>
+
+<pre><code>{
+  "CORSRules": [
+    {
+      "AllowedOrigins": ["https://mysite.com"],
+      "AllowedMethods": ["GET", "PUT", "POST", "DELETE", "HEAD"],
+      "AllowedHeaders": ["*"],
+      "ExposeHeaders": ["ETag", "x-amz-meta-custom"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+}</code></pre>
+
+<p>Multiple rules are evaluated in order — the first matching rule's settings are used. <code>AllowedHeaders: ["*"]</code> permits any request header; specify a list to restrict them.</p>
+
+<div class="callout callout--warn">
+  <strong>Common gotcha:</strong> S3 CORS is configured on the <strong>target</strong> bucket (the one receiving the request), not the origin bucket. If your static site on bucket A makes JS requests to bucket B, CORS goes on bucket B. If the static site is hosted on the same bucket (standard pattern), CORS goes on that bucket.
+</div>
+
+<h2>5. CORS Is Not Authentication</h2>
+<p>This is worth repeating. CORS headers only tell the browser "it's OK to read this response." They do not:</p>
+<ul>
+  <li>Grant any permissions to access S3</li>
+  <li>Authenticate the requester</li>
+  <li>Control who can see the data (bucket policies do that)</li>
+  <li>Apply to non-browser clients (curl, SDKs, CLI)</li>
+</ul>
+
+<p>Think of CORS as a <strong>browser guardrail remover</strong>. IAM and bucket policies are the actual access gates. A properly secured bucket has both: IAM/bucket policy for access control, CORS for browser compatibility.</p>
+
+<h2>6. Debugging CORS — What Actually Failed?</h2>
+<p>When a cross-origin request fails, check in this order:</p>
+<ol>
+  <li><strong>Is it a CORS error or a 403?</strong> Open browser DevTools → Network tab. A CORS error shows a blocked request (red, with "CORS error" status). A 403 shows a server response with AccessDenied XML.</li>
+  <li><strong>Is the CORS config on the right bucket?</strong> It goes on the bucket receiving the request.</li>
+  <li><strong>Does AllowedOrigins include the exact origin?</strong> <code>https://mysite.com</code> is not the same as <code>http://mysite.com</code> or <code>https://mysite.com:8080</code>. Protocols and ports matter.</li>
+  <li><strong>Is AllowedMethods missing the method?</strong> Preflight checks the method — if your JS does a PUT but AllowedMethods only has GET, the preflight fails.</li>
+  <li><strong>Is AllowedHeaders missing a custom header?</strong> If your JS sends <code>x-api-key</code> but AllowedHeaders doesn't include it, preflight fails.</li>
+  <li><strong>Is the bucket private?</strong> If the bucket requires authentication and the browser isn't sending credentials, add <code>AllowedOrigins</code> with the specific origin (not <code>*</code>) — <code>*</code> doesn't work with credentialed requests.</li>
+</ol>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>7. Lab: Configure CORS, Then Test It</h2>
+<p>Create a fresh bucket for this lesson. We'll configure CORS, then test with both curl (to see the raw headers) and a real browser (to see if the browser allows the request).</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create a bucket and upload a test JSON file</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-cors-YOURNAME-0005 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1
+
+@'
+{"message": "Hello from S3 CORS lab", "timestamp": "2026-07-26"}
+'@ | Out-File -Encoding UTF8 data.json
+
+aws s3 cp data.json s3://learn-devops-cors-YOURNAME-0005/ --content-type "application/json"
+
+aws s3api put-public-access-block \
+  --bucket learn-devops-cors-YOURNAME-0005 \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,\
+IgnorePublicAcls=true,\
+BlockPublicPolicy=false,\
+RestrictPublicBuckets=false</code></pre>
+    <p>We're relaxing BPA to allow a public-read policy — the bucket needs to serve data to browsers without credentials for this lab.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Make the bucket readable (public GetObject)</h3>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PublicRead",
+      "Effect": "Allow",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::learn-devops-cors-YOURNAME-0005/*"
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 cors-bucket-policy.json
+
+aws s3api put-bucket-policy \
+  --bucket learn-devops-cors-YOURNAME-0005 \
+  --policy file://cors-bucket-policy.json</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Check current CORS configuration (should be empty)</h3>
+    <pre><code>aws s3api get-bucket-cors --bucket learn-devops-cors-YOURNAME-0005</code></pre>
+    <p>You'll get a <code>NoSuchCORSConfiguration</code> error. CORS isn't configured by default — without it, browsers block cross-origin requests.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Add a CORS configuration — allow all origins (for testing)</h3>
+    <pre><code>@'
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": ["*"],
+      "AllowedMethods": ["GET", "HEAD"],
+      "AllowedHeaders": ["*"],
+      "ExposeHeaders": ["ETag", "x-amz-request-id"],
+      "MaxAgeSeconds": 3000
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 cors-config.json
+
+aws s3api put-bucket-cors \
+  --bucket learn-devops-cors-YOURNAME-0005 \
+  --cors-configuration file://cors-config.json</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify CORS is active — use curl to simulate a cross-origin request</h3>
+    <p>curl doesn't enforce CORS, but we can send the <code>Origin</code> header to see what S3 returns:</p>
+    <pre><code>curl -I -H "Origin: https://example.com" https://learn-devops-cors-YOURNAME-0005.s3.ap-southeast-1.amazonaws.com/data.json</code></pre>
+    <p>Look for these response headers:</p>
+    <ul>
+      <li><code>Access-Control-Allow-Origin: *</code></li>
+      <li><code>Access-Control-Allow-Methods: GET, HEAD</code></li>
+      <li><code>Access-Control-Expose-Headers: ETag, x-amz-request-id</code></li>
+    </ul>
+    <p>These headers are S3's response to the browser saying "yes, this is a valid cross-origin request."</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Test an OPTIONS preflight request</h3>
+    <pre><code>curl -X OPTIONS https://learn-devops-cors-YOURNAME-0005.s3.ap-southeast-1.amazonaws.com/data.json \
+  -H "Origin: https://example.com" \
+  -H "Access-Control-Request-Method: PUT" \
+  -v 2>&1 | Select-String "Access-Control"</code></pre>
+    <p>The response should <strong>not</strong> include <code>Access-Control-Allow-Methods: PUT</code> — our CORS config only allows GET and HEAD. A browser would block a cross-origin PUT.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Update CORS to allow more methods — production-style config</h3>
+    <pre><code>@'
+{
+  "CORSRules": [
+    {
+      "AllowedOrigins": ["https://your-website-domain.example.com"],
+      "AllowedMethods": ["GET", "PUT", "POST", "DELETE", "HEAD"],
+      "AllowedHeaders": ["*"],
+      "ExposeHeaders": ["ETag", "x-amz-request-id", "x-amz-meta-author"],
+      "MaxAgeSeconds": 3600
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 cors-config-v2.json
+
+aws s3api put-bucket-cors \
+  --bucket learn-devops-cors-YOURNAME-0005 \
+  --cors-configuration file://cors-config-v2.json</code></pre>
+    <p>This is closer to what a real production static site would use. In production, replace <code>https://your-website-domain.example.com</code> with your actual domain.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Real browser test — create a local HTML file</h3>
+    <pre><code>@'
+&lt;!DOCTYPE html&gt;
+&lt;html&gt;
+&lt;head&gt;&lt;meta charset="UTF-8"&gt;&lt;title&gt;CORS Test&lt;/title&gt;&lt;/head&gt;
+&lt;body&gt;
+&lt;h1&gt;CORS Test&lt;/h1&gt;
+&lt;pre id="output"&gt;Loading...&lt;/pre&gt;
+&lt;script&gt;
+fetch("https://learn-devops-cors-YOURNAME-0005.s3.ap-southeast-1.amazonaws.com/data.json")
+  .then(r =&gt; r.json())
+  .then(d =&gt; document.getElementById("output").textContent = JSON.stringify(d, null, 2))
+  .catch(e =&gt; document.getElementById("output").textContent = "Error: " + e.message);
+&lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;
+'@ | Out-File -Encoding UTF8 cors-test.html
+
+Start-Process cors-test.html</code></pre>
+    <p>This opens a local HTML file in your browser. The JavaScript makes a fetch() request to your S3 bucket. Because the origins differ (<code>file://</code> vs <code>https://...</code>), the browser enforces CORS — and S3's CORS config allows it with <code>AllowedOrigins: ["*"]</code>.</p>
+    <p>If the JSON data appears, CORS is working. If you see "Failed to fetch" in the console, something is misconfigured.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>List the CORS configuration (audit)</h3>
+    <pre><code>aws s3api get-bucket-cors --bucket learn-devops-cors-YOURNAME-0005</code></pre>
+    <p>You can validate your CORS rules at any time with this command.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Remove the CORS configuration (when done)</h3>
+    <pre><code>aws s3api delete-bucket-cors --bucket learn-devops-cors-YOURNAME-0005</code></pre>
+    <p>CORS is reversible — unlike versioning, you can delete the configuration entirely.</p>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> When you deploy your static website, it will almost certainly make cross-origin requests — loading JSON data, calling APIs, fetching images from other S3 buckets. CORS is the configuration that makes those requests work in a browser. Without it, your site will look broken and the console will be full of red CORS errors.
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>8. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCES -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>9. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/cors.html">S3 User Guide — Using cross-origin resource sharing (CORS)</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/ManageCorsUsing.html">S3 User Guide — Configuring CORS</a> (includes full request/response examples)</li>
+  <li><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/CORS">MDN — Cross-Origin Resource Sharing (CORS)</a> (browser-side perspective, excellent for debugging)</li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0004-encryption.html">0004: Encryption</a></p>
+  <p><strong>Next:</strong> <em>0006 — Static Website Hosting on S3</em> (putting it all together)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "What KMS permissions must an uploader have to PUT an object with SSE-KMS encryption?",
+    opts: ["kms:ListKeys and kms:DescribeKey", "kms:GenerateDataKey and kms:Decrypt", "kms:Encrypt and kms:CreateGrant", "kms:CreateKey and kms:PutKeyPolicy"],
+    correct: 1,
+    explain: "S3 uses envelope encryption: kms:GenerateDataKey to create a per-object data key, and kms:Decrypt to read it back on download."
+  },
+  {
+    q: "Which SSE option is free, AWS-managed, and set as default on all new buckets since January 2023?",
+    opts: ["SSE-KMS", "SSE-C", "DSSE-KMS", "SSE-S3"],
+    correct: 3,
+    explain: "SSE-S3 (AES-256) is the free, fully managed option. Since January 2023, S3 automatically encrypts all new objects with SSE-S3 by default."
+  },
+  {
+    q: "What's the difference between StringNotEquals and StringNotEqualsIfExists in a bucket policy condition?",
+    opts: ["No difference — they behave identically", "IfExists allows missing headers; without IfExists, missing headers are denied", "IfExists only works with KMS encryption", "IfExists is slower but more reliable"],
+    correct: 1,
+    explain: "StringNotEqualsIfExists evaluates only when the key is present. If the header is absent, the condition doesn't trigger. StringNotEquals treats an absent key as a mismatch and denies."
+  },
+  {
+    q: "A bucket has default encryption (SSE-S3). A user uploads without an encryption header. The bucket policy denies PutObject without the AES256 header. Result?",
+    opts: ["Upload succeeds (default encryption handles it)", "Upload denied (policy requires the header on the request itself)", "Upload succeeds but object is unencrypted", "S3 returns 500"],
+    correct: 1,
+    explain: "Bucket policy evaluates the request headers. If the policy requires the header and it's absent, the request is denied — default encryption never gets a chance to apply."
+  },
+  {
+    q: "Which condition key enforces HTTPS in a bucket policy?",
+    opts: ["s3:x-amz-server-side-encryption", "aws:SourceIp", "aws:SecureTransport", "s3:signatureversion"],
+    correct: 2,
+    explain: "aws:SecureTransport checks whether the request arrived via HTTPS. Use 'StringEquals: false' or 'Bool: { aws:SecureTransport: false }' in a Deny statement."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "What does the same-origin policy prevent?",
+    opts: ["S3 from serving objects to anyone", "JavaScript running on one domain from reading responses from another domain", "AWS CLI from accessing buckets in different regions", "IAM users from accessing buckets in other accounts"],
+    correct: 1,
+    explain: "The same-origin policy is a browser security mechanism. It blocks JavaScript from reading cross-origin responses unless CORS headers are present."
+  },
+  {
+    q: "A JS app on https://site.com calls S3. What header must S3 return for the browser to allow the response?",
+    opts: ["Access-Control-Allow-Origin", "Content-Security-Policy", "X-Frame-Options", "Authorization"],
+    correct: 0,
+    explain: "Access-Control-Allow-Origin is the header browsers check to allow cross-origin access. It must match the requesting origin or be '*'. "
+  },
+  {
+    q: "What triggers a CORS preflight (OPTIONS) request?",
+    opts: ["Any cross-origin request", "GET requests with no custom headers", "PUT requests or requests with custom headers", "Requests that return 403"],
+    correct: 2,
+    explain: "Simple requests (GET, HEAD, basic POST) don't preflight. Non-simple methods (PUT, DELETE) or requests with custom headers trigger an OPTIONS preflight."
+  },
+  {
+    q: "You make curl requests to an S3 bucket from your laptop. The bucket has no CORS config. Will curl fail?",
+    opts: ["Yes — curl enforces CORS just like browsers", "No — CORS is a browser mechanism, curl doesn't enforce it", "Yes — but only for PUT requests", "It depends on the bucket's region"],
+    correct: 1,
+    explain: "CORS is purely a browser security feature. curl, wget, SDKs, and the AWS CLI don't enforce same-origin policy — they'll receive the response regardless of CORS."
+  },
+  {
+    q: "Your static site is on bucket A. Your JS fetches data from bucket B. Which bucket needs CORS configuration?",
+    opts: ["Bucket A (origin of the HTML)", "Bucket B (target of the fetch)", "Both buckets", "Neither — S3 handles CORS automatically"],
+    correct: 1,
+    explain: "CORS is configured on the target bucket — the one receiving the cross-origin request. Bucket B needs the CORS rules so it responds with the correct headers."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

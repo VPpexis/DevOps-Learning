@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>About — S3 Hosted</title>
+<style>
+  :root { --bg: #fafaf5; --fg: #1a1a1a; --accent: #e67e00; --muted: #666; --measure: 38rem; }
+  *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+  body{max-width:var(--measure);margin:3rem auto;padding:0 1.2rem;font-family:Georgia,serif;line-height:1.6;color:var(--fg);background:var(--bg)}
+  h1{font-size:2rem;margin-bottom:0.5rem;color:var(--accent)}
+  p{margin-bottom:1rem}
+  a{color:var(--accent);text-decoration:none}
+  a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<h1>About This Site</h1>
+<p>This page is served from <strong>S3 static website hosting</strong>.</p>
+<p>The URL you clicked was <code>/about</code>. S3's website endpoint resolved it to the object at <code>/about</code> — no file extension needed because S3 looks for the exact key.</p>
+<p>For subfolder-style URLs like <code>/blog/</code>, S3 automatically serves <code>/blog/index.html</code> — this is the index document routing at work.</p>
+<p><a href="/">← Back to home</a></p>
+</body>
+</html>
