@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0008 — Pre-signed URLs</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0007-event-notifications.html">&larr; 0007: Event Notifications</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  Pre-signed URLs
+</nav>
+
+<main>
+<h1>Lesson 0008: Pre-signed URLs</h1>
+<p class="subtitle">Share a private object with anyone, for a limited time, without giving them AWS credentials. It's a cryptographically signed, expiring link — no IAM user required.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. What Is a Pre-signed URL?</h2>
+<p>A pre-signed URL is a time-limited, cryptographically signed link that grants temporary access to an S3 object. The person who generates the URL uses their AWS credentials to sign it; the person who uses the URL needs <strong>no AWS credentials at all</strong>.</p>
+
+<p>Think of it like a guest pass. You own the building (the bucket) and have a key (your IAM credentials). Instead of giving everyone a copy of your key or leaving the door unlocked (making the bucket public), you issue a guest pass that expires. The guest pass proves you authorized access, works for a limited time, and can't be reused after it expires.</p>
+
+<div class="callout">
+  <strong>Key insight:</strong> The person clicking the pre-signed URL doesn't need an AWS account, IAM user, access key, or any AWS knowledge. The URL itself carries the authorization. This is how you share private objects without ever making your bucket public.
+</div>
+
+<h2>2. How Pre-signed URLs Work</h2>
+<p>When you create a pre-signed URL, the AWS SDK or CLI performs <strong>AWS Signature V4 signing</strong> using your credentials. The signature is embedded directly in the URL as query parameters. When S3 receives a request with a pre-signed URL, it validates:</p>
+
+<ol>
+  <li><strong>The signature</strong> — does it match what the declared credentials would produce for this exact request?</li>
+  <li><strong>The expiration</strong> — has the timestamp passed?</li>
+  <li><strong>The permissions</strong> — was the signing principal actually authorized to perform this action on this object at the time the URL was generated?</li>
+</ol>
+
+<p>No API call to IAM happens at access time. The signature and the timestamp are self-contained proof that someone with valid credentials authorized this specific operation.</p>
+
+<div class="callout callout--tip">
+  <strong>Important nuance:</strong> S3 checks whether the <em>signer</em> had permission at the moment the URL is <em>used</em>, not when it was created. If the signer's IAM permissions are revoked before the URL expires, the URL stops working — even if the signature and expiration are still valid.
+</div>
+
+<h2>3. Pre-signed URL for GET (Download / Share)</h2>
+<p>The most common use case: you have a private object and you want to give someone temporary download access.</p>
+
+<pre><code>aws s3 presign s3://my-bucket/reports/q4-financials.pdf \
+  --expires-in 3600</code></pre>
+
+<p>This generates a URL valid for 3,600 seconds (1 hour). Anyone with the URL can download <code>q4-financials.pdf</code> during that window. After it expires, S3 returns <code>403 Forbidden</code> — the signature is no longer valid.</p>
+
+<p>You can specify any duration up to <strong>7 days (604,800 seconds)</strong> with Signature V4. If you need longer, you'd need to use Signature V2 (deprecated — don't use it).</p>
+
+<table>
+  <thead><tr><th>Parameter</th><th>Description</th><th>Example</th></tr></thead>
+  <tbody>
+    <tr><td><code>--expires-in</code></td><td>Seconds until the URL expires</td><td><code>3600</code> (1 hour)</td></tr>
+    <tr><td><code>--region</code></td><td>AWS region (if not in default profile)</td><td><code>ap-southeast-1</code></td></tr>
+  </tbody>
+</table>
+
+<h2>4. Pre-signed URL for PUT (Upload)</h2>
+<p>You can also generate a pre-signed URL that allows someone to <strong>upload</strong> an object — without giving them write access to your bucket. This is commonly used for direct-to-S3 uploads from browsers or mobile apps: your backend generates the URL, the client uploads directly to S3.</p>
+
+<p>However, <strong><code>aws s3 presign</code> only generates GET URLs</strong>. For PUT pre-signed URLs, you need an AWS SDK:</p>
+
+<pre><code># Python (boto3)
+import boto3
+url = boto3.client('s3').generate_presigned_url(
+    'put_object',
+    Params={'Bucket': 'my-bucket', 'Key': 'uploads/file.csv'},
+    ExpiresIn=1800
+)
+print(url)
+
+# Then the client uploads:
+# curl -X PUT -T file.csv "PRESIGNED_URL"</code></pre>
+
+<div class="callout">
+  <strong>CLI reality:</strong> <code>aws s3 presign</code> generates pre-signed GET URLs only. For PUT/POST pre-signed URLs, use an AWS SDK (boto3, JavaScript SDK, etc.). The lab in this lesson focuses on GET pre-signing — the most common and CLI-accessible pattern. PUT pre-signing is a natural next step when you build an application backend.
+</div>
+
+<h2>5. Anatomy of a Pre-signed URL</h2>
+<p>Here's what a pre-signed URL actually looks like (with annotations):</p>
+
+<pre><code>https://my-bucket.s3.ap-southeast-1.amazonaws.com/reports/q4.pdf
+?X-Amz-Algorithm=AWS4-HMAC-SHA256
+&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20260730%2Fap-southeast-1%2Fs3%2Faws4_request
+&X-Amz-Date=20260730T120000Z
+&X-Amz-Expires=3600
+&X-Amz-SignedHeaders=host
+&X-Amz-Signature=6b6e0f9c3c1234567890abcdef1234567890abcdef1234567890abcdef</code></pre>
+
+<table>
+  <thead><tr><th>Parameter</th><th>What it means</th></tr></thead>
+  <tbody>
+    <tr><td><code>X-Amz-Algorithm</code></td><td>The signing algorithm (AWS4-HMAC-SHA256 = Signature V4)</td></tr>
+    <tr><td><code>X-Amz-Credential</code></td><td>The access key ID + scope (date, region, service, termination string)</td></tr>
+    <tr><td><code>X-Amz-Date</code></td><td>The date/time in ISO 8601 format (UTC)</td></tr>
+    <tr><td><code>X-Amz-Expires</code></td><td>How many seconds the URL is valid from X-Amz-Date</td></tr>
+    <tr><td><code>X-Amz-SignedHeaders</code></td><td>Which HTTP headers are included in the signature (must match the request)</td></tr>
+    <tr><td><code>X-Amz-Signature</code></td><td>The HMAC-SHA256 signature that proves the URL was authorized</td></tr>
+  </tbody>
+</table>
+
+<p>If you tamper with any part of the URL — change the object key, extend the expiration, modify the signature — S3 detects the mismatch and returns <code>403 Forbidden</code>. The signature cryptographically binds the URL to the exact operation, object, and expiration window.</p>
+
+<h2>6. Security Considerations</h2>
+
+<table>
+  <thead><tr><th>Principle</th><th>Why it matters</th><th>Best practice</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Short expiration</strong></td>
+      <td>The URL is a bearer token — anyone who has it can access the object. Longer expiration = longer exposure window.</td>
+      <td>Use the shortest practical expiration. 5–15 minutes for user downloads, 1 hour for async workflows. Never max out at 7 days unless you have a specific reason.</td>
+    </tr>
+    <tr>
+      <td><strong>Least privilege signer</strong></td>
+      <td>The URL inherits the signer's permissions at access time. A signer with <code>s3:GetObject</code> on <code>*</code> could generate a URL for any object.</td>
+      <td>Generate pre-signed URLs from a role/service with narrowly scoped IAM permissions — only the specific bucket and prefix needed.</td>
+    </tr>
+    <tr>
+      <td><strong>HTTPS everywhere</strong></td>
+      <td>Pre-signed URLs sent over plain HTTP can be intercepted and stolen. The URL contains the signature in the query string — it's visible in server logs, browser history, and proxy caches.</td>
+      <td>Always serve and transmit pre-signed URLs over HTTPS. <code>aws s3 presign</code> uses HTTPS by default.</td>
+    </tr>
+    <tr>
+      <td><strong>Revocation is slow</strong></td>
+      <td>Once generated, a pre-signed URL can't be "un-signed." Your only options: delete the object, revoke the signer's IAM permissions (affects all URLs signed by that principal), or wait for it to expire.</td>
+      <td>Keep expirations short. If you absolutely must support revocation, use CloudFront signed URLs instead — they support key rotation.</td>
+    </tr>
+    <tr>
+      <td><strong>Logging matters</strong></td>
+      <td>Every access via pre-signed URL is logged in S3 server access logs (if enabled) and CloudTrail. The log shows the signer's principal, not the end user.</td>
+      <td>Enable S3 server access logging on buckets where pre-signed URLs are used heavily. You'll want an audit trail.</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout callout--warn">
+  <strong>Shared-responsibility trap:</strong> S3 enforces the signature and expiration. But if you email a pre-signed URL, post it in Slack, or log it to CloudWatch in plaintext — that's on you. Anyone who sees it can use it until it expires. Treat pre-signed URLs like passwords.
+</div>
+
+<h2>7. Pre-signed URLs vs. Making Objects Public</h2>
+
+<table>
+  <thead><tr><th></th><th>Pre-signed URL</th><th>Public object (bucket policy)</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Access window</strong></td><td>Limited (seconds to 7 days)</td><td>Permanent (until you change the policy)</td></tr>
+    <tr><td><strong>Who can access</strong></td><td>Only people with the URL</td><td>Anyone who knows or guesses the object key</td></tr>
+    <tr><td><strong>Revocation</strong></td><td>Expires automatically; can revoke signer's IAM for immediate killswitch</td><td>Update bucket policy (and wait for propagation)</td></tr>
+    <tr><td><strong>Object discoverability</strong></td><td>URL is the only way in — can't list the bucket</td><td>Anyone can guess keys; listing may be possible</td></tr>
+    <tr><td><strong>Use case</strong></td><td>Share specific files with specific people, temporarily</td><td>Static website assets, public datasets, CDN origins</td></tr>
+  </tbody>
+</table>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>8. Lab: Pre-signed URLs for Private Object Sharing</h2>
+<p>You'll create a private bucket, upload a sensitive file, generate a pre-signed URL, and verify it works — then watch it expire.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create a private bucket</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-presign-YOURNAME-0008 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1</code></pre>
+    <p>No bucket policy, no public access — this bucket is completely private.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create a sample file with sensitive content</h3>
+    <pre><code>@'
+CONFIDENTIAL — INTERNAL USE ONLY
+Project: Q3 Product Launch
+Revenue Target: $2.4M
+Launch Date: 2026-09-15
+Key Partners: Acme Corp, Globex Inc, Initech
+'@ | Out-File -Encoding UTF8 product-launch-brief.txt</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload the file to the private bucket</h3>
+    <pre><code>aws s3 cp product-launch-brief.txt s3://learn-devops-presign-YOURNAME-0008/internal/product-launch-brief.txt</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Confirm the object is private</h3>
+    <p>Try accessing it directly via the REST endpoint:</p>
+    <pre><code># This will fail with 403 — the object is private
+curl -I https://learn-devops-presign-YOURNAME-0008.s3.ap-southeast-1.amazonaws.com/internal/product-launch-brief.txt</code></pre>
+    <p>Alternatively, try your browser — you'll get an <code>AccessDenied</code> XML response. This is the correct behavior for a private object.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Generate a pre-signed URL (short expiration)</h3>
+    <pre><code>aws s3 presign s3://learn-devops-presign-YOURNAME-0008/internal/product-launch-brief.txt \
+  --expires-in 120</code></pre>
+    <p>The command outputs a URL starting with <code>https://</code>. It's valid for <strong>2 minutes</strong> (120 seconds). Copy the URL.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Use the pre-signed URL immediately</h3>
+    <p>Paste the URL into your browser, or use curl:</p>
+    <pre><code>curl "PASTE_YOUR_PRESIGNED_URL"</code></pre>
+    <p>You should see the confidential file content. No AWS credentials required — the URL itself proves you're authorized.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Inspect the URL structure</h3>
+    <p>Break down the URL you generated. Identify each parameter from section 5:</p>
+    <ul>
+      <li>Find the <code>X-Amz-Expires</code> value — it should be <code>120</code></li>
+      <li>Find the <code>X-Amz-Credential</code> — it contains your access key ID, date, region, and service</li>
+      <li>Find the <code>X-Amz-Signature</code> — the long hex string at the end</li>
+    </ul>
+  </div>
+
+  <div class="lab__step">
+    <h3>Wait for expiration, then try again</h3>
+    <p>Wait <strong>at least 2 minutes</strong> (the 120-second window). Then access the same URL again in your browser or with curl:</p>
+    <pre><code>curl -I "PASTE_YOUR_EXPIRED_PRESIGNED_URL"</code></pre>
+    <p>You should now get <code>403 Forbidden</code> with a message like <code>Request has expired</code>. The URL is dead — the guest pass has been revoked by time.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Experiment: Tamper with a pre-signed URL</h3>
+    <p>Generate a fresh pre-signed URL (120 second expiration). Before it expires:</p>
+    <ol>
+      <li>Copy the URL.</li>
+      <li>Change one character in the object key (e.g., <code>product-launch-brief.txt</code> → <code>product-launch-briefX.txt</code>).</li>
+      <li>Try to access the modified URL.</li>
+    </ol>
+    <pre><code># Example: access with a deliberately corrupted URL
+curl -I "MODIFIED_URL"</code></pre>
+    <p>Result: <code>403 SignatureDoesNotMatch</code>. The signature cryptographically binds the URL to the exact key — any modification invalidates it.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Generate a longer-lived URL and test</h3>
+    <pre><code>aws s3 presign s3://learn-devops-presign-YOURNAME-0008/internal/product-launch-brief.txt \
+  --expires-in 604800</code></pre>
+    <p>This generates a URL valid for <strong>7 days</strong> — the maximum. Verify it works, then mentally note: <em>anyone who gets this URL in the next week can download this file</em>. This is why short expirations matter.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Cleanup</h3>
+    <pre><code>aws s3 rm s3://learn-devops-presign-YOURNAME-0008/ --recursive
+aws s3api delete-bucket --bucket learn-devops-presign-YOURNAME-0008</code></pre>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> In your backup project, pre-signed URLs let your backup validation system share verification reports with stakeholders without making the reports bucket public. In your static site project, you can use pre-signed URLs for gated content — share premium downloads, private documents, or internal assets without exposing them to the internet. Pre-signed URLs are the bridge between "everything is private" and "only the right people get access."
+</div>
+
+<h2>9. Common Pre-signed URL Patterns</h2>
+<table>
+  <thead><tr><th>Pattern</th><th>Method</th><th>Expiration</th><th>What it does</th></tr></thead>
+  <tbody>
+    <tr><td>Secure download link</td><td>GET</td><td>5–60 minutes</td><td>Generate a link in a web app; user clicks to download a private report</td></tr>
+    <tr><td>Direct-to-S3 upload</td><td>PUT</td><td>10–30 minutes</td><td>Mobile app or browser uploads directly to S3 without going through your backend</td></tr>
+    <tr><td>One-time access token</td><td>GET</td><td>30 seconds</td><td>Email verification link that expires almost immediately after sending</td></tr>
+    <tr><td>Partner file exchange</td><td>GET</td><td>24 hours</td><td>Share a large dataset with an external partner; no account provisioning needed</td></tr>
+    <tr><td>Batch export job</td><td>GET</td><td>7 days</td><td>Generate a URL for a data export; the downstream system polls until the export is ready</td></tr>
+    <tr><td>Support ticket attachment</td><td>PUT</td><td>1 hour</td><td>Customer uploads a screenshot/log directly to your bucket via a support portal</td></tr>
+  </tbody>
+</table>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>10. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCES -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>11. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html">S3 User Guide — Working with pre-signed URLs</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/PresignedUrlUploadObject.html">S3 User Guide — Uploading objects using pre-signed URLs</a> (PUT/POST patterns)</li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/API/sigv4-query-string-auth.html">S3 API Reference — Signature V4 query string authentication</a> (how the signing works under the hood)</li>
+  <li><a href="https://docs.aws.amazon.com/cli/latest/reference/s3/presign.html">AWS CLI Command Reference — s3 presign</a></li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0007-event-notifications.html">0007: Event Notifications</a></p>
+  <p><strong>Next:</strong> <a href="../lessons/0009-s3-replication.html">0009: S3 Replication</a> (cross-region backup copies for disaster recovery)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "What are the three targets that S3 event notifications can send events to?",
+    opts: ["CloudWatch, CloudTrail, CloudFront", "Lambda, SQS, SNS", "SQS, SNS, EventBridge", "Lambda, SNS, Kinesis"],
+    correct: 1,
+    explain: "S3 event notifications target Lambda functions, SQS queues, and SNS topics. EventBridge is also supported but requires a separate configuration path."
+  },
+  {
+    q: "What does 'at-least-once' delivery mean for S3 event notifications?",
+    opts: ["Every event is delivered exactly once", "Events may be delivered more than once — your handler must be idempotent", "Events are delivered at most once — some may be dropped", "Delivery is guaranteed within 100ms"],
+    correct: 1,
+    explain: "At-least-once means you may receive duplicate events. Your downstream handler must be able to process the same event multiple times without producing incorrect results."
+  },
+  {
+    q: "You configure an S3 event notification but forget to add a resource policy on the SQS queue allowing S3 to send messages. What happens?",
+    opts: ["S3 returns an error when you configure the notification", "S3 auto-creates the necessary queue policy", "Events are silently dropped with no error from S3", "Events are queued for 7 days until the policy is fixed"],
+    correct: 2,
+    explain: "S3 does not validate target permissions when you configure the notification. If the target lacks the right resource policy, events are silently dropped."
+  },
+  {
+    q: "Which notification filter would fire for an object with key backups/db-2026.sql?",
+    opts: ["prefix=backups/, suffix=.csv", "prefix=data/, suffix=.sql", "prefix=backups/, suffix=.sql", "prefix=backups/db, suffix=.sql"],
+    correct: 2,
+    explain: "The prefix checks the beginning of the key and the suffix checks the end. backuups/ matches the start and .sql matches the end of backups/db-2026.sql."
+  },
+  {
+    q: "What's the purpose of the aws:SourceArn condition in an SQS queue policy for S3 event notifications?",
+    opts: ["It's required for the policy to be valid JSON", "It prevents arbitrary S3 buckets from sending messages to your queue", "It encrypts the messages sent to the queue", "It enables FIFO ordering in the queue"],
+    correct: 1,
+    explain: "The aws:SourceArn condition scopes the permission to a specific S3 bucket. Without it, any S3 bucket could send messages to your queue."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "Who needs AWS credentials to use a pre-signed URL?",
+    opts: ["Both the creator and the user", "Only the creator (the person who generates the URL)", "Only the user (the person who clicks the URL)", "Neither — pre-signed URLs bypass all IAM checks"],
+    correct: 1,
+    explain: "Only the creator needs AWS credentials to sign the URL. The end user needs no credentials at all — the signature in the URL itself proves authorization."
+  },
+  {
+    q: "What is the maximum valid duration for a pre-signed URL using Signature V4?",
+    opts: ["1 hour (3,600 seconds)", "24 hours (86,400 seconds)", "7 days (604,800 seconds)", "30 days (2,592,000 seconds)"],
+    correct: 2,
+    explain: "With Signature V4, the maximum expiration is 7 days (604,800 seconds). If you need longer-lived URLs, use CloudFront signed URLs or cookies."
+  },
+  {
+    q: "You generate a pre-signed URL with --expires-in 300. After 6 minutes, someone tries to access it. What happens?",
+    opts: ["The file downloads but a warning is logged", "403 Forbidden — the URL has expired", "The URL auto-extends for another 5 minutes", "S3 redirects to a new pre-signed URL"],
+    correct: 1,
+    explain: "Once the expiration timestamp passes, S3 rejects the request with 403 Forbidden. There is no grace period, no auto-extension. The URL is dead."
+  },
+  {
+    q: "You tamper with the object key in a pre-signed URL (e.g., change report.pdf to secret.pdf). What happens when you try to access it?",
+    opts: ["S3 serves secret.pdf — the signature covers the bucket, not the key", "403 SignatureDoesNotMatch — the signature is invalidated", "S3 ignores the tampered key and serves the original object", "The signature auto-updates to match the new key"],
+    correct: 1,
+    explain: "The Signature V4 signing process cryptographically binds the URL to every parameter, including the object key. Any modification breaks the signature, and S3 returns 403."
+  },
+  {
+    q: "What's the most secure way to handle pre-signed URLs in a production application?",
+    opts: ["Generate a single 7-day URL and hardcode it in the frontend", "Make the bucket public — it's simpler than pre-signed URLs", "Generate short-lived URLs (5–15 min) on-demand from your backend, served over HTTPS", "Use HTTP instead of HTTPS to avoid TLS overhead on pre-signed URLs"],
+    correct: 2,
+    explain: "Short-lived URLs minimize the exposure window. Generating them on-demand from a backend keeps your AWS credentials server-side. HTTPS prevents interception."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>

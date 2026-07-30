@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lesson 0009 — S3 Replication</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+
+<nav class="breadcrumb">
+  <a href="../lessons/0008-presigned-urls.html">&larr; 0008: Pre-signed URLs</a> &middot;
+  <a href="../reference/s3-glossary.html">Glossary</a> &middot;
+  S3 Replication
+</nav>
+
+<main>
+<h1>Lesson 0009: S3 Replication</h1>
+<p class="subtitle">Automatically copy every object to another bucket — same region or across the globe. For disaster recovery, compliance, and keeping data close to users.</p>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- RETRIEVAL QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>Retrieval Check</h2>
+
+<div class="quiz" id="pretest">
+  <div class="quiz__question" id="pretest-q">Loading question...</div>
+  <div class="quiz__options" id="pretest-opts"></div>
+  <div class="quiz__feedback" id="pretest-fb"></div>
+  <button class="quiz__reset" onclick="nextPretestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="pretest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- KNOWLEDGE -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>1. What Is S3 Replication?</h2>
+<p>S3 Replication is an automatic, asynchronous copy engine. You configure a replication rule on a source bucket, and S3 copies every new object (and optionally existing ones) to a destination bucket. The replication happens in the background — your upload succeeds immediately, and S3 handles the copy.</p>
+
+<p>There are two types:</p>
+
+<table>
+  <thead><tr><th>Type</th><th>Destination</th><th>Use case</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>SRR</strong> — Same-Region Replication</td>
+      <td>Bucket in the same AWS region</td>
+      <td>Compliance (separate logs bucket), aggregation (merge data from multiple accounts), testing on production data without touching production</td>
+    </tr>
+    <tr>
+      <td><strong>CRR</strong> — Cross-Region Replication</td>
+      <td>Bucket in a different AWS region</td>
+      <td>Disaster recovery (your primary region goes down, data lives in another), latency reduction (serve objects from the region closest to users), compliance (data sovereignty — keep data in a specific country)</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout">
+  <strong>Replication is eventually consistent, not real-time.</strong> S3 replicates objects asynchronously. Most objects replicate within seconds to minutes, but there's no SLA for standard replication. For time-sensitive replication, use <strong>Replication Time Control (RTC)</strong> — covered in section 6.
+</div>
+
+<h2>2. Prerequisites — What Must Be in Place Before Replication Works</h2>
+
+<table>
+  <thead><tr><th>Requirement</th><th>Applies to</th><th>Why</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>Versioning enabled</strong></td>
+      <td>Both source and destination buckets</td>
+      <td>Replication works at the version level. S3 tracks which versions have been replicated and which haven't. Disabling versioning on either bucket suspends replication.</td>
+    </tr>
+    <tr>
+      <td><strong>IAM role</strong></td>
+      <td>Source bucket configuration references the role</td>
+      <td>S3 assumes this role to read from the source bucket and write to the destination bucket. The role needs <code>s3:GetObjectVersion</code> on source + <code>s3:ReplicateObject</code> on destination.</td>
+    </tr>
+    <tr>
+      <td><strong>Different buckets</strong></td>
+      <td>Source ≠ destination</td>
+      <td>S3 doesn't allow a bucket to replicate to itself. The destination can be in the same account or a different account.</td>
+    </tr>
+    <tr>
+      <td><strong>Region support</strong></td>
+      <td>Both regions must support replication</td>
+      <td>Almost all commercial regions support CRR. Some GovCloud and China regions have restrictions.</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="callout callout--warn">
+  <strong>Gotcha:</strong> Versioning must be enabled on both buckets <em>before</em> you create the replication rule. If you enable versioning after creating the rule, S3 won't backfill — it only starts replicating objects uploaded after the rule is active.
+</div>
+
+<h2>3. What Gets Replicated (and What Doesn't)</h2>
+
+<table>
+  <thead><tr><th>What</th><th>Replicated?</th><th>Details</th></tr></thead>
+  <tbody>
+    <tr><td>New objects uploaded after the rule is active</td><td>Yes</td><td>The most recent version is replicated</td></tr>
+    <tr><td>Object metadata and tags</td><td>Yes</td><td>Default. Can be changed per rule.</td></tr>
+    <tr><td>Object ACLs</td><td>Optional</td><td>Can be replicated or not. If destination bucket owns the replica, ACLs can be changed.</td></tr>
+    <tr><td>Storage class changes</td><td>Optional</td><td>You can replicate as-is or change the storage class on the destination (e.g., source is Standard, destination is Glacier)</td></tr>
+    <tr><td>Objects encrypted with SSE-S3 or SSE-KMS</td><td>Yes</td><td>SSE-KMS requires an additional KMS key for the destination; S3 re-encrypts the replica</td></tr>
+    <tr><td>Delete markers</td><td>Optional</td><td>You choose whether deleting the source object creates a delete marker on the replica</td></tr>
+    <tr><td>Permanent deletes (deleting a specific version)</td><td>No</td><td>S3 never replicates permanent version deletions. This is a safety feature — you can't accidentally destroy replicas by deleting source versions.</td></tr>
+    <tr><td>Existing objects (uploaded before the rule was created)</td><td>Only with Batch Replication</td><td>Standard replication is forward-looking only. To replicate existing objects, use S3 Batch Replication — a one-time job.</td></tr>
+    <tr><td>Lifecycle actions</td><td>No</td><td>Lifecycle transitions and expirations don't replicate. If you want the same lifecycle behavior on the destination, configure a separate lifecycle policy on the destination bucket.</td></tr>
+  </tbody>
+</table>
+
+<h2>4. Replication Rule Configuration</h2>
+<p>A replication rule is JSON under the hood. Here's what a minimal CRR rule looks like:</p>
+
+<pre><code>{
+  "Role": "arn:aws:iam::123456789012:role/s3-crr-role",
+  "Rules": [
+    {
+      "ID": "ReplicateEverything",
+      "Status": "Enabled",
+      "Priority": 1,
+      "Filter": { "Prefix": "" },
+      "DeleteMarkerReplication": { "Status": "Disabled" },
+      "Destination": {
+        "Bucket": "arn:aws:s3:::learn-devops-replica-ap-southeast-1",
+        "StorageClass": "STANDARD_IA"
+      }
+    }
+  ]
+}</code></pre>
+
+<table>
+  <thead><tr><th>Field</th><th>What it controls</th></tr></thead>
+  <tbody>
+    <tr><td><code>Role</code></td><td>The IAM role S3 assumes to perform replication</td></tr>
+    <tr><td><code>ID</code></td><td>A human-readable label for this rule</td></tr>
+    <tr><td><code>Status</code></td><td><code>Enabled</code> or <code>Disabled</code> — you can pause replication without deleting the rule</td></tr>
+    <tr><td><code>Priority</code></td><td>When multiple rules match an object, the lower-numbered rule wins. Required only if you have multiple rules.</td></tr>
+    <tr><td><code>Filter</code></td><td>Which objects to replicate — by prefix, tags, or both. Empty <code>""</code> means all objects.</td></tr>
+    <tr><td><code>DeleteMarkerReplication</code></td><td>Whether deleting the source object also creates a delete marker on the replica</td></tr>
+    <tr><td><code>Destination.Bucket</code></td><td>The ARN of the destination bucket</td></tr>
+    <tr><td><code>Destination.StorageClass</code></td><td>Optional — override the storage class for replicas (e.g., replicate as STANDARD_IA even if source is STANDARD)</td></tr>
+  </tbody>
+</table>
+
+<div class="callout callout--tip">
+  <strong>Storage class trick:</strong> You can replicate production data in STANDARD to a cheaper storage class (e.g., ONEZONE_IA or DEEP_ARCHIVE) in the destination bucket. This saves money on replicas that you hope to never use but must keep for compliance.
+</div>
+
+<h2>5. IAM Role for Replication</h2>
+<p>S3 needs permission to read from your source bucket and write to your destination. This is granted via an IAM role that S3 assumes. The trust policy must allow <code>s3.amazonaws.com</code> to assume the role:</p>
+
+<pre><code>{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Service": "s3.amazonaws.com" },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}</code></pre>
+
+<p>The permissions policy needs:</p>
+
+<pre><code>{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObjectVersionForReplication",
+        "s3:GetObjectVersionTagging",
+        "s3:GetObjectVersionAcl"
+      ],
+      "Resource": "arn:aws:s3:::SOURCE_BUCKET/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:ReplicateObject",
+        "s3:ReplicateDelete",
+        "s3:ReplicateTags"
+      ],
+      "Resource": "arn:aws:s3:::DESTINATION_BUCKET/*"
+    }
+  ]
+}</code></pre>
+
+<p>Notice the fine-grained <code>GetObjectVersionForReplication</code> action — this is specifically for replication and different from <code>s3:GetObject</code>. The role can read objects for replication purposes but not for general downloads.</p>
+
+<h2>6. Replication Time Control (RTC)</h2>
+<p>Standard S3 replication has no delivery SLA — objects typically replicate within seconds or minutes, but S3 doesn't guarantee it. <strong>Replication Time Control (RTC)</strong> adds a predictable SLA:</p>
+
+<ul>
+  <li><strong>99.99%</strong> of objects replicated within <strong>15 minutes</strong></li>
+  <li><strong>99.9%</strong> of objects replicated within <strong>15 minutes</strong> during the largest replication workloads</li>
+  <li>CloudWatch metrics showing replication latency and pending objects</li>
+  <li>Replication failure notifications via EventBridge</li>
+</ul>
+
+<p>RTC costs extra — you pay a per-object replication fee on top of the regular replication charges. Enable it when you need predictability: compliance deadlines, DR with RPO (Recovery Point Objective) requirements, or real-time data aggregation.</p>
+
+<pre><code># Adding RTC to a replication rule:
+"Destination": {
+  "Bucket": "arn:aws:s3:::dest-bucket",
+  "Metrics": { "Status": "Enabled", "EventThreshold": { "Minutes": 15 } },
+  "ReplicationTime": { "Status": "Enabled", "Time": { "Minutes": 15 } }
+}</code></pre>
+
+<h2>7. Monitoring Replication</h2>
+<p>You need visibility into whether replication is actually working. Three tools:</p>
+
+<table>
+  <thead><tr><th>Tool</th><th>What it tells you</th></tr></thead>
+  <tbody>
+    <tr><td><strong>Replication metrics</strong> (CloudWatch)</td><td>How many objects are pending replication, how long replication is taking, which rules are active. Enable via <code>Metrics</code> on the replication rule.</td></tr>
+    <tr><td><strong>Replication failure events</strong> (EventBridge)</td><td>When an object fails to replicate and why (permissions, KMS key access, etc.). Route these to SNS for alerting.</td></tr>
+    <tr><td><strong><code>ReplicationStatus</code></strong> on objects</td><td>Each object version has a replication status: <code>PENDING</code>, <code>COMPLETED</code>, <code>FAILED</code>, or <code>REPLICA</code>. Query it with <code>s3api head-object</code>.</td></tr>
+  </tbody>
+</table>
+
+<pre><code>aws s3api head-object \
+  --bucket my-source-bucket \
+  --key reports/sales.csv \
+  --query "ReplicationStatus"</code></pre>
+
+<div class="callout callout--warn">
+  <strong>Don't set and forget:</strong> Replication failures are silent unless you explicitly enable metrics and EventBridge notifications. If the destination bucket permissions break, your objects stop replicating and you won't know until you check. Always enable monitoring.
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- HANDS-ON LAB -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>8. Lab: Cross-Region Replication (CRR)</h2>
+<p>Set up CRR between ap-southeast-1 (source) and us-east-1 (destination). Create the buckets, configure the IAM role, create the replication rule, upload objects, and verify they appear in the destination bucket.</p>
+
+<div class="lab">
+
+  <div class="lab__step">
+    <h3>Create source bucket (ap-southeast-1) with versioning</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-source-YOURNAME-0009 \
+  --region ap-southeast-1 \
+  --create-bucket-configuration LocationConstraint=ap-southeast-1
+
+aws s3api put-bucket-versioning \
+  --bucket learn-devops-source-YOURNAME-0009 \
+  --versioning-configuration Status=Enabled</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create destination bucket (us-east-1) with versioning</h3>
+    <pre><code>aws s3api create-bucket \
+  --bucket learn-devops-replica-YOURNAME-0009 \
+  --region us-east-1
+
+aws s3api put-bucket-versioning \
+  --bucket learn-devops-replica-YOURNAME-0009 \
+  --versioning-configuration Status=Enabled</code></pre>
+    <p>CRR destination can be in any region. us-east-1 is a good choice — it's the oldest and most feature-complete region, and geographically distant from ap-southeast-1 for DR purposes.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Get your AWS account ID</h3>
+    <pre><code>aws sts get-caller-identity --query Account --output text</code></pre>
+    <p>Save this — you'll need it for the IAM role trust policy and the replication configuration.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create the IAM role for replication</h3>
+    <p>S3 needs permission to read from source and write to destination. Create a trust policy file:</p>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "Service": "s3.amazonaws.com" },
+      "Action": "sts:AssumeRole"
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 s3-crr-trust-policy.json
+
+aws iam create-role \
+  --role-name s3-crr-role-0009 \
+  --assume-role-policy-document file://s3-crr-trust-policy.json</code></pre>
+
+    <p>Now attach the permissions policy (replace <code>PASTE_YOUR_ACCOUNT_ID</code> and <code>YOURNAME</code>):</p>
+    <pre><code>@'
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObjectVersionForReplication",
+        "s3:GetObjectVersionTagging"
+      ],
+      "Resource": "arn:aws:s3:::learn-devops-source-YOURNAME-0009/*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "s3:ReplicateObject",
+        "s3:ReplicateDelete",
+        "s3:ReplicateTags"
+      ],
+      "Resource": "arn:aws:s3:::learn-devops-replica-YOURNAME-0009/*"
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 s3-crr-permissions-policy.json
+
+aws iam put-role-policy \
+  --role-name s3-crr-role-0009 \
+  --policy-name s3-crr-permissions \
+  --policy-document file://s3-crr-permissions-policy.json</code></pre>
+
+    <p>Save the role ARN. You can retrieve it with:</p>
+    <pre><code>aws iam get-role --role-name s3-crr-role-0009 --query "Role.Arn" --output text</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Create the replication configuration on the source bucket</h3>
+    <pre><code>@'
+{
+  "Role": "PASTE_THE_ROLE_ARN",
+  "Rules": [
+    {
+      "ID": "CRR-AllObjects",
+      "Status": "Enabled",
+      "Priority": 1,
+      "Filter": { "Prefix": "" },
+      "DeleteMarkerReplication": { "Status": "Disabled" },
+      "Destination": {
+        "Bucket": "arn:aws:s3:::learn-devops-replica-YOURNAME-0009"
+      }
+    }
+  ]
+}
+'@ | Out-File -Encoding UTF8 replication-config.json
+
+aws s3api put-bucket-replication \
+  --bucket learn-devops-source-YOURNAME-0009 \
+  --replication-configuration file://replication-config.json</code></pre>
+    <p>This tells S3: "replicate every object from this bucket to learn-devops-replica-YOURNAME-0009."</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify the replication configuration</h3>
+    <pre><code>aws s3api get-bucket-replication --bucket learn-devops-source-YOURNAME-0009</code></pre>
+    <p>You should see your rule with <code>"Status": "Enabled"</code> and the destination bucket ARN.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload objects to the source bucket</h3>
+    <pre><code>@'test file one'@ | Out-File -Encoding UTF8 test1.txt
+@'test file two'@ | Out-File -Encoding UTF8 test2.txt
+@'test file three'@ | Out-File -Encoding UTF8 test3.txt
+
+aws s3 cp test1.txt s3://learn-devops-source-YOURNAME-0009/docs/test1.txt
+aws s3 cp test2.txt s3://learn-devops-source-YOURNAME-0009/docs/test2.txt
+aws s3 cp test3.txt s3://learn-devops-source-YOURNAME-0009/images/test3.txt</code></pre>
+  </div>
+
+  <div class="lab__step">
+    <h3>Verify objects appear in the destination bucket</h3>
+    <p>Wait ~30–60 seconds for replication to complete, then list the destination:</p>
+    <pre><code>aws s3 ls s3://learn-devops-replica-YOURNAME-0009/docs/ --region us-east-1
+aws s3 ls s3://learn-devops-replica-YOURNAME-0009/images/ --region us-east-1</code></pre>
+    <p>All three files should be present. Notice they appear in the same prefix structure (docs/ and images/) as the source — the key names are preserved exactly.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Check replication status on source objects</h3>
+    <pre><code>aws s3api head-object \
+  --bucket learn-devops-source-YOURNAME-0009 \
+  --key docs/test1.txt \
+  --query "ReplicationStatus"</code></pre>
+    <p>Should return <code>"COMPLETED"</code>. This confirms S3 has successfully replicated this specific object version.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Upload a new version of an existing object (test overwrite)</h3>
+    <pre><code>@'updated test file one v2'@ | Out-File -Encoding UTF8 test1.txt
+aws s3 cp test1.txt s3://learn-devops-source-YOURNAME-0009/docs/test1.txt</code></pre>
+    <p>Wait ~30 seconds, then check the destination:</p>
+    <pre><code>aws s3api list-object-versions \
+  --bucket learn-devops-replica-YOURNAME-0009 \
+  --prefix docs/test1.txt \
+  --region us-east-1 \
+  --query "Versions[].{VersionId:VersionId,Size:Size}"</code></pre>
+    <p>Both versions should appear in the destination. Replication preserves the version history.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Delete the source object — verify delete marker behavior</h3>
+    <p>Since we set <code>DeleteMarkerReplication: Disabled</code>, deleting the source shouldn't create a delete marker on the replica:</p>
+    <pre><code>aws s3 rm s3://learn-devops-source-YOURNAME-0009/docs/test2.txt
+aws s3 ls s3://learn-devops-replica-YOURNAME-0009/docs/test2.txt --region us-east-1</code></pre>
+    <p>test2.txt should still be accessible in the destination — the delete didn't replicate.</p>
+  </div>
+
+  <div class="lab__step">
+    <h3>Cleanup</h3>
+    <p>Empty both buckets first (versioned buckets require deleting all versions):</p>
+    <pre><code>aws s3api delete-objects \
+  --bucket learn-devops-source-YOURNAME-0009 \
+  --delete "$(aws s3api list-object-versions --bucket learn-devops-source-YOURNAME-0009 --query '{Objects: Versions[].{Key:Key,VersionId:VersionId}}')"
+
+aws s3api delete-bucket --bucket learn-devops-source-YOURNAME-0009
+
+aws s3api delete-objects \
+  --bucket learn-devops-replica-YOURNAME-0009 \
+  --region us-east-1 \
+  --delete "$(aws s3api list-object-versions --bucket learn-devops-replica-YOURNAME-0009 --region us-east-1 --query '{Objects: Versions[].{Key:Key,VersionId:VersionId}}')"
+
+aws s3api delete-bucket --bucket learn-devops-replica-YOURNAME-0009 --region us-east-1
+
+aws iam delete-role-policy --role-name s3-crr-role-0009 --policy-name s3-crr-permissions
+aws iam delete-role --role-name s3-crr-role-0009</code></pre>
+    <p>Cleaning up versioned buckets is more involved — you must delete every version of every object before S3 allows bucket deletion.</p>
+  </div>
+
+</div>
+
+<div class="callout callout--tip">
+  <strong>Mission connection:</strong> For your backup project, CRR is the disaster recovery foundation. Your database backups in ap-southeast-1 are automatically replicated to us-east-1. If ap-southeast-1 experiences a regional outage, your backups are safe in another continent. For your static site, SRR to a logging bucket in the same region separates content from audit data — useful for compliance without the latency of cross-region copies.
+</div>
+
+<h2>9. Replication Patterns and Use Cases</h2>
+<table>
+  <thead><tr><th>Pattern</th><th>Type</th><th>Config</th><th>Real-world example</th></tr></thead>
+  <tbody>
+    <tr><td>DR replica</td><td>CRR</td><td>All objects, lower storage class at dest</td><td>Production bucket in us-east-1, replica in eu-west-1 on DEEP_ARCHIVE</td></tr>
+    <tr><td>Log aggregation</td><td>SRR</td><td>Prefix filter on logs/</td><td>Multiple app buckets replicate logs/ to a central logging bucket for analysis</td></tr>
+    <tr><td>Multi-region serving</td><td>CRR</td><td>Two-way replication</td><td>Upload in Singapore, serve from Singapore and Frankfurt — users get the closest copy</td></tr>
+    <tr><td>Compliance archive</td><td>CRR</td><td>Different account as dest, owner override</td><td>Financial data replicated to an auditor's account; they own the replicas</td></tr>
+    <tr><td>Test data refresh</td><td>SRR</td><td>Prefix filter, replicate tags only</td><td>Copy prod data to a test bucket; scrub PII, run tests, discard when done</td></tr>
+    <tr><td>Live migration</td><td>CRR/SRR</td><td>Batch Replication for existing + rule for new</td><td>Migrating from one account/region to another with zero downtime</td></tr>
+  </tbody>
+</table>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- QUIZ -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>10. Check Your Understanding</h2>
+
+<div class="quiz" id="posttest">
+  <div class="quiz__question" id="posttest-q">Loading question...</div>
+  <div class="quiz__options" id="posttest-opts"></div>
+  <div class="quiz__feedback" id="posttest-fb"></div>
+  <button class="quiz__reset" onclick="nextPosttestQuestion()">Next question &rarr;</button>
+  <p class="muted" style="font-size:0.8rem;margin-top:0.5rem;" id="posttest-progress">Question 1 of 5</p>
+</div>
+
+<!-- ═══════════════════════════════════════════ -->
+<!-- PRIMARY SOURCES -->
+<!-- ═══════════════════════════════════════════ -->
+<h2>11. Primary Sources</h2>
+<ul>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication.html">S3 User Guide — Replicating objects</a> (comprehensive overview)</li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-config-for-kms-objects.html">S3 User Guide — Replicating encrypted objects (SSE-KMS)</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-time-control.html">S3 User Guide — Replication Time Control</a></li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-batch-replication.html">S3 User Guide — Batch Replication</a> (for replicating existing objects)</li>
+  <li><a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-troubleshoot.html">S3 User Guide — Troubleshooting replication</a></li>
+</ul>
+
+<div class="lesson-footer">
+  <p><strong>Previous:</strong> <a href="../lessons/0008-presigned-urls.html">0008: Pre-signed URLs</a></p>
+  <p><strong>Next:</strong> <a href="../lessons/0010-cloudfront-https.html">0010: CloudFront + HTTPS + Custom Domain</a> (production-grade static site delivery)</p>
+  <p><strong>References:</strong> <a href="../reference/s3-glossary.html">S3 Glossary</a> &middot; <a href="../reference/s3-cli-quick-reference.html">CLI Quick Reference</a></p>
+  <p>Something unclear? <strong>Ask your teacher.</strong></p>
+</div>
+
+</main>
+
+<script>
+const pretestQuestions = [
+  {
+    q: "Who needs AWS credentials to use a pre-signed URL?",
+    opts: ["Both the creator and the user", "Only the creator (the person who generates the URL)", "Only the user (the person who clicks the URL)", "Neither — pre-signed URLs bypass all IAM checks"],
+    correct: 1,
+    explain: "Only the creator needs AWS credentials to sign the URL. The end user needs no credentials — the signature in the URL proves authorization."
+  },
+  {
+    q: "What is the maximum expiration for a pre-signed URL using Signature V4?",
+    opts: ["1 hour (3,600 seconds)", "7 days (604,800 seconds)", "30 days (2,592,000 seconds)", "There is no maximum"],
+    correct: 1,
+    explain: "Signature V4 limits pre-signed URLs to 7 days. For longer-lived access, use CloudFront signed URLs or cookies."
+  },
+  {
+    q: "What happens when you modify the object key in a pre-signed URL and try to access it?",
+    opts: ["S3 serves the tampered key — the signature covers only the bucket", "403 SignatureDoesNotMatch — the signature binds every parameter including the key", "S3 ignores the modification and serves the original object", "The URL auto-corrects to the right key"],
+    correct: 1,
+    explain: "Every parameter in a pre-signed URL is cryptographically bound by the signature. Changing any part — key, expiration, method — invalidates the signature and S3 returns 403."
+  },
+  {
+    q: "Why should pre-signed URL expirations be kept short in production?",
+    opts: ["Longer URLs cost more", "S3 performance degrades with long-expiring URLs", "The URL is a bearer token — anyone who has it can access the object until it expires", "AWS throttles long-expiring URLs"],
+    correct: 2,
+    explain: "A pre-signed URL is a bearer token. There's no way to revoke it early (short of deleting the object or revoking the signer's IAM). Short expiration minimizes the exposure window if the URL leaks."
+  },
+  {
+    q: "The aws s3 presign CLI command generates which HTTP method by default?",
+    opts: ["PUT", "POST", "GET", "DELETE"],
+    correct: 2,
+    explain: "aws s3 presign generates GET URLs. For PUT pre-signed URLs, you need an AWS SDK like boto3."
+  }
+];
+
+const posttestQuestions = [
+  {
+    q: "What's the difference between SRR and CRR?",
+    opts: ["SRR is faster; CRR is slower", "SRR uses same-region destination; CRR uses cross-region destination", "SRR supports SSE-KMS; CRR doesn't", "There is no difference — they're aliases for the same feature"],
+    correct: 1,
+    explain: "SRR (Same-Region Replication) copies objects to a bucket in the same AWS region. CRR (Cross-Region Replication) copies to a different region — useful for DR and latency reduction."
+  },
+  {
+    q: "What must be enabled on both source and destination buckets before creating a replication rule?",
+    opts: ["Encryption", "Versioning", "Static website hosting", "Object lock"],
+    correct: 1,
+    explain: "Versioning must be enabled on both buckets. Replication operates at the version level — S3 tracks which versions have been replicated. Without versioning, replication can't function."
+  },
+  {
+    q: "What does S3 never replicate, even if a replication rule is active?",
+    opts: ["New objects uploaded after the rule is created", "Object metadata and tags", "Permanent deletions of specific object versions", "Objects encrypted with SSE-S3"],
+    correct: 2,
+    explain: "S3 never replicates permanent version deletions. This is a safety feature — deleting a specific version in the source bucket won't cascade-destroy the replicas."
+  },
+  {
+    q: "What SLA does Replication Time Control (RTC) provide?",
+    opts: ["100% of objects replicated within 1 minute", "99.99% of objects replicated within 15 minutes", "99.9% of objects replicated within 1 hour", "99% of objects replicated within 24 hours"],
+    correct: 1,
+    explain: "RTC guarantees 99.99% of objects replicate within 15 minutes, with an additional 99.9% SLA for the largest workloads. Standard replication has no delivery SLA."
+  },
+  {
+    q: "You create a replication rule on an existing bucket with 10,000 objects already in it. What happens to those existing objects?",
+    opts: ["They replicate automatically within 24 hours", "They don't replicate — replication is forward-looking only (new uploads)", "You must use S3 Batch Replication to replicate them", "Replication fails because the bucket isn't empty"],
+    correct: 2,
+    explain: "Replication rules only apply to objects uploaded after the rule is created. To replicate existing objects, use S3 Batch Replication — a one-time job that processes existing objects."
+  }
+];
+
+function buildQuiz(prefix, questions, idx) {
+  if (idx >= questions.length) {
+    document.getElementById(prefix + 'q').textContent = 'All questions complete.';
+    document.getElementById(prefix + 'opts').innerHTML = '<p class="muted">Refresh the page to retake this quiz.</p>';
+    document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+    document.getElementById(prefix + 'fb').textContent = '';
+    document.getElementById(prefix + 'progress').textContent = 'Done.';
+    return;
+  }
+  const item = questions[idx];
+  document.getElementById(prefix + 'q').dataset.index = idx;
+  document.getElementById(prefix + 'q').textContent = item.q;
+  document.getElementById(prefix + 'progress').textContent = 'Question ' + (idx + 1) + ' of ' + questions.length;
+  let html = '';
+  item.opts.forEach((opt, i) => {
+    html += '<div class="quiz__option" onclick="checkAnswer(\'' + prefix + '\',' + i + ',' + item.correct + ',\'' + item.explain.replace(/'/g,"\\'") + '\')">' + opt + '</div>';
+  });
+  document.getElementById(prefix + 'opts').innerHTML = html;
+  document.getElementById(prefix + 'fb').className = 'quiz__feedback';
+  document.getElementById(prefix + 'fb').textContent = '';
+}
+
+function checkAnswer(prefix, chosen, correct, explanation) {
+  const opts = document.getElementById(prefix + 'opts').children;
+  for (let i = 0; i < opts.length; i++) {
+    opts[i].style.pointerEvents = 'none';
+    if (i === correct) opts[i].classList.add('quiz__option--correct');
+    else if (i === chosen && chosen !== correct) opts[i].classList.add('quiz__option--incorrect');
+  }
+  const fb = document.getElementById(prefix + 'fb');
+  fb.className = 'quiz__feedback quiz__feedback--show';
+  fb.classList.add(chosen === correct ? 'quiz__feedback--correct' : 'quiz__feedback--incorrect');
+  fb.textContent = (chosen === correct ? '✓ Correct. ' : '✗ Incorrect. ') + explanation;
+}
+
+let pretestIdx = 0, posttestIdx = 0;
+function nextPretestQuestion() { pretestIdx++; buildQuiz('pretest-', pretestQuestions, pretestIdx); }
+function nextPosttestQuestion() { posttestIdx++; buildQuiz('posttest-', posttestQuestions, posttestIdx); }
+buildQuiz('pretest-', pretestQuestions, 0);
+buildQuiz('posttest-', posttestQuestions, 0);
+</script>
+
+</body>
+</html>
