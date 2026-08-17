@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IAM Glossary</title>
+<link rel="stylesheet" href="../assets/styles.css">
+</head>
+<body>
+<main>
+<h1>IAM Glossary</h1>
+<p class="meta">The canonical language of this workspace. New terms are added as lessons introduce them and the learner demonstrates understanding.</p>
+
+<h2>Identities</h2>
+
+<p><strong>Root user</strong>:
+The single sign-in identity created with an AWS account, with complete access to every service and resource. In this workspace, root is only for the few tasks that require it — never for daily work.</p>
+<p><em>Avoid</em>: account owner, superadmin, the account itself</p>
+
+<p><strong>IAM user</strong>:
+A long-term identity for a single person or workload, with its own credentials (console password and/or access keys).</p>
+<p><em>Avoid</em>: login, account</p>
+
+<p><strong>IAM group</strong>:
+A collection of IAM users; permissions attached to a group apply to every member.</p>
+
+<p><strong>IAM role</strong>:
+An identity that is <em>assumed</em> to obtain temporary credentials, rather than signed in to — used by workloads (EC2, Lambda) and cross-account access. Roles are introduced in lesson 1 but deepened later.</p>
+<p><em>Avoid</em>: service account</p>
+
+<p><strong>Principal</strong>:
+The identity making a request — a root user, an IAM user, an assumed role, or a federated identity.</p>
+
+<h2>Policies &amp; permissions</h2>
+
+<p><strong>Policy</strong>:
+A JSON document that grants or denies specific actions on specific resources, optionally under conditions.</p>
+
+<p><strong>Action</strong>:
+A single API operation a policy can permit, written as <code>service:Operation</code> (e.g. <code>s3:GetObject</code>).</p>
+
+<p><strong>Resource</strong>:
+The thing a policy applies to, identified by an ARN.</p>
+
+<p><strong>Condition</strong>:
+A qualifier that makes a policy take effect only when the request meets it (e.g. MFA present, source IP, time).</p>
+
+<p><strong>Implicit deny</strong>:
+The default: anything not explicitly allowed is denied. Nothing is permitted without an explicit allow.</p>
+
+<p><strong>Explicit deny</strong>:
+A deny statement that beats every allow — the only rule that overrides an explicit allow.</p>
+
+<p><strong>Least privilege</strong>:
+The practice of granting only the permissions required to perform a task, nothing more.</p>
+
+<h2>Credentials &amp; access</h2>
+
+<p><strong>MFA (multi-factor authentication)</strong>:
+A second authentication factor (device or passkey) beyond the password, required to complete sign-in.</p>
+
+<p><strong>Access key</strong>:
+Long-term credentials (access key ID + secret) for programmatic access via CLI/SDK.</p>
+
+<p><strong>Temporary credentials</strong>:
+Short-lived credentials issued by AWS STS when a role is assumed; they expire and rotate automatically.</p>
+
+<p><strong>Eventual consistency</strong>:
+IAM changes replicate across AWS regions' servers with a delay — a change may not be visible everywhere immediately.</p>
+
+</main>
+<footer>
+<p>Print me or keep me open while doing lessons. Ask your teacher if any definition feels wrong.</p>
+</footer>
+</body>
+</html>
